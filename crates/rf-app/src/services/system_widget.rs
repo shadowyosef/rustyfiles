@@ -83,7 +83,7 @@ impl SystemWidget {
 
 /// The bottom right of the work area (above the taskbar), as wide as the strip.
 fn widget_bounds() -> Bounds<Pixels> {
-    let (width, height) = (px(460.), px(46.));
+    let (width, height) = (px(620.), px(46.));
     let mut left = 100.;
     let mut top = 100.;
     #[cfg(windows)]
