@@ -1917,6 +1917,10 @@ pub struct FolderView {
     disk_usage: Option<Entity<crate::disk_usage::DiskUsageView>>,
     /// HyperDownload's page, while this view shows it.
     downloads: Option<Entity<crate::downloads_view::DownloadsView>>,
+    /// The Services page of this tab. Kept when the tab leaves it: a running
+    /// Web Share server belongs to the app (its runtime is a global), and
+    /// coming back should find the device list as it was.
+    services: Option<Entity<crate::services::ServicesView>>,
     /// Git status of the repository containing this folder (if any).
     pub git: Option<Arc<rf_win::git::GitStatus>>,
     /// Last commit per child of the current folder (commit columns), keyed by name.
@@ -2356,6 +2360,7 @@ impl FolderView {
             _bin_sub: None,
             disk_usage: None,
             downloads: None,
+            services: None,
             git: None,
             git_commits: None,
             column_cache: Default::default(),
@@ -2450,6 +2455,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::Service(_) => L::Server,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
             // the archive itself or a folder inside it (name check only: no disk access here, not even for a `.001` name)
             Location::Path(p) if crate::archive_view::is_browsable_path_by_name(p) => L::FileArchive,
@@ -7798,7 +7804,7 @@ impl FolderView {
         // Settings → "tc_keys", Total Commander's keys: Space marks or unmarks the item under the cursor (it stays), * marks all or
         // none, F3 is the preview (Space's, upstream). The list has the keyboard here, so a text box never gets these; a name being
         // typed ahead keeps its Space.
-        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads);
+        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::Service(_));
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             let star = ev.keystroke.key_char.as_deref() == Some("*");
@@ -8525,7 +8531,7 @@ impl FolderView {
         }
         let handle = match self.location() {
             Location::Settings => self.settings_scroll.clone(),
-            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin | Location::Service(_) => return,
             _ if self.view_mode == ViewMode::Columns => return,
             _ => self.scroll.0.borrow().base_handle.clone(),
         };
@@ -13234,6 +13240,19 @@ impl Render for FolderView {
                     }
                 };
                 self.wrap_nav_anim(div().size_full().child(dv).into_any_element(), true)
+            }
+            Location::Service(id) => {
+                let id = id.clone();
+                let kept = self.services.as_ref().filter(|sv| sv.read(cx).service_id() == id).cloned();
+                let sv = match kept {
+                    Some(sv) => sv,
+                    None => {
+                        let sv = cx.new(|cx| crate::services::ServicesView::new(id, cx));
+                        self.services = Some(sv.clone());
+                        sv
+                    }
+                };
+                self.wrap_nav_anim(div().size_full().child(sv).into_any_element(), true)
             }
             Location::RecycleBin => {
                 let rv = self.bin_view(cx);

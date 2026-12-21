@@ -1391,6 +1391,7 @@ fn session_text(loc: &Location) -> String {
         Location::Search { root, .. } => root.to_string_lossy().into_owned(),
         Location::RecycleBin => "shell:RecycleBinFolder".into(),
         Location::Downloads => "rustyfiles:downloads".into(),
+        Location::Service(id) => format!("rustyfiles:service:{id}"),
         // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
         Location::Settings => "rustyfiles:settings".into(),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
@@ -2126,7 +2127,7 @@ mod search_history_tests {
 
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
-    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads)
+    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::Service(_))
 }
 
 /// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
@@ -8919,6 +8920,26 @@ impl Workspace {
             col = col.child(head);
             None
         };
+        // SN-BEGIN services: the Services section (Web Share and the next ones), under the pinned folders.
+        // Its files are crates/rf-app/src/services/ and crates/rf-services; this block and the Location
+        // arms in rf-core/folder_view are the only hooks (see FORK.md).
+        col = col.child(self.sidebar_fold(header(t!("Services")), t!("Services"), "services", folded("services"), rail, p, cx));
+        if !folded("services") {
+            col = col.child(self.sidebar_item(
+                "sb-web-share".into(),
+                L::Server,
+                p.accent,
+                t!("Web Share").into(),
+                Location::Service("web-share".into()),
+                matches!(&cur, Location::Service(id) if id == "web-share"),
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ));
+        }
+        // SN-END services
         // the folder tree stands right under the pinned folders, above the drives and the tags (the
         // tree is what one works in, the drives and tags are looked at less often)
         // the user's folder groups, under the pins (`sidebar_groups_on`, off by default)

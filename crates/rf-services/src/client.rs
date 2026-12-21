@@ -31,6 +31,7 @@ struct Listing {
 
 /// A client of one device's server. The sign-in (if any) stays in memory: it
 /// is gone when the app closes, and [`sign_out`](Self::sign_out) drops it.
+#[derive(Clone)]
 pub struct RemoteClient {
     agent: ureq::Agent,
     base: String,

@@ -21,6 +21,9 @@ pub enum Location {
     DiskUsage(PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
+    /// A page of the Services section of the sidebar (`rf-app/src/services/`):
+    /// `"web-share"` is the Web Share server.
+    Service(String),
 }
 
 impl Location {
@@ -38,6 +41,10 @@ impl Location {
             return Some(search);
         }
         let s = s.trim().trim_matches('"').trim_end_matches('\\').to_ascii_lowercase();
+        // (a Services page, as a saved session names it: "rustyfiles:service:web-share")
+        if let Some(id) = s.strip_prefix("rustyfiles:service:") {
+            return Some(Location::Service(id.to_string()));
+        }
         match s.as_str() {
             THIS_PC_PARSING | "shell:mycomputerfolder" | "shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}" => Some(Self::this_pc()),
             HOME_SHELL_PARSING | "::{679f85cb-0220-4080-b29b-5540cc05aab6}" => Some(Self::Home),
@@ -110,7 +117,7 @@ impl Location {
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
             Location::DiskUsage(p) => Some(Location::Path(p.clone())),
-            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads => {
+            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::Service(_) => {
                 Some(Location::Home)
             }
             Location::Shell { parsing, .. } => Some(shell_parent(parsing)),
@@ -131,6 +138,8 @@ impl Location {
             Location::Shell { name, .. } => name.clone(),
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
+            Location::Service(id) if id == "web-share" => "Web Share".into(),
+            Location::Service(id) => id.clone(),
             Location::Path(p) => display_name(p),
         }
     }
