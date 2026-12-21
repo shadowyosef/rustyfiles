@@ -78,6 +78,25 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                 .child(div().h(px(6.)).w_full().rounded_full().bg(p.divider).child(div().h_full().rounded_full().bg(if fraction > 0.9 { p.danger } else { p.accent }).w(relative(fraction)))),
         );
     }
+    col = col.child(
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(p.border)
+            .bg(p.tile_bg)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(L::Wifi).size(px(14.)).text_color(p.accent))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Network limit per program")))
+                    .child(div().flex_1())
+                    .child(widgets::button("sys-limit", t!("Limit a program"), false, p).on_click(cx.listener(|v, _, window, cx| v.limit_program(window, cx)))),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("Windows QoS throttles what a program sends. An administrator is asked for it."))),
+    );
     col.into_any_element()
 }
 

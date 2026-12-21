@@ -846,6 +846,57 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// The "limit a program" dialog: a rate first, then the program.
+    pub(super) fn limit_program(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Network limit per program"),
+            Some(t!("KB/s outbound (an administrator is needed)").to_string()),
+            Some((String::new(), "1024".to_string())),
+            vec![
+                Button::new(t!("Apply"), Kind::Primary, move |text, _, cx| {
+                    let kbps: u64 = text.unwrap_or_default().trim().parse().map_err(|_| t!("A number of KB/s is needed").to_string())?;
+                    let _ = me.update(cx, |v, cx| v.pick_program(kbps, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Picks the program and applies (or, without an administrator, copies) the QoS
+    /// policy that throttles what it sends.
+    fn pick_program(&mut self, kbps: u64, cx: &mut Context<Self>) {
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose the program"), rf_win::dialogs::Pick::File { filters: &[] }));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(exe)) = rx.await else { return };
+            let command = rf_sysmon::limit::apply_command(&exe, kbps);
+            if !elevated() {
+                let _ = this.update(cx, |v, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                    v.notice = Some(t!("Copied to the clipboard: run it in an administrator PowerShell.").to_string());
+                    v.error = None;
+                    cx.notify();
+                });
+                return;
+            }
+            let output = cx.background_executor().spawn(async move { run_powershell(&command) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match output {
+                    Ok(text) => v.notice = Some(if text.trim().is_empty() { t!("Done").to_string() } else { text.trim().to_string() }),
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The root the remote browser is on (the breadcrumb's first crumb).
     pub(super) fn remote_root(&self) -> String {
         self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()
@@ -1162,6 +1213,38 @@ enum RemoteOp {
     Mkdir(String),
     Delete(String),
     Rename { from: String, to: String },
+}
+
+/// Whether this process is an administrator (for the per-program QoS policy).
+fn elevated() -> bool {
+    #[cfg(windows)]
+    {
+        rf_elevate::win::is_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Runs one PowerShell command and gives its output (Windows only).
+fn run_powershell(command: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if out.status.success() { Ok(text) } else { Err(text.trim().to_string()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+        Err("PowerShell is Windows only".into())
+    }
 }
 
 impl Render for ServicesView {

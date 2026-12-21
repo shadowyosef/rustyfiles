@@ -8,6 +8,7 @@
 //! - `net`: the interface byte counters (Windows)
 //! - `quota`: the month's use, kept on disk
 
+pub mod limit;
 pub mod net;
 pub mod prefs;
 pub mod quota;
