@@ -24,6 +24,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         .child(address_card(view, p, cx))
         .child(folders_card(view, p, cx))
         .child(devices_card(view, p, cx))
+        .when(view.runtime.is_running() && view.prefs.approval, |d| d.child(approvals_card(view, p, cx)))
         .when(view.runtime.is_running(), |d| d.child(sessions_card(view, p, cx)).child(audit_card(view, p, cx)))
         .into_any_element()
 }
@@ -194,6 +195,51 @@ fn devices_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
         .children(view.running_address().map(|a| widgets::button("svc-device-self", t!("Open on your phone"), false, p).on_click(cx.listener(move |_, _, _, _| super::header::open_url(&a)))))
         .into_any_element();
     card("svc-devices", L::Wifi, t!("Available Devices").to_string(), Some(end), list.into_any_element(), p)
+}
+
+/// The devices the approval mode is asking about, and the ones it trusts.
+fn approvals_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let pending = view.runtime.pending_devices();
+    let trusted = view.runtime.trusted_devices();
+    let mut rows = v_flex().gap_1();
+    if pending.is_empty() {
+        rows = rows.child(widgets::empty_state(t!("No device is waiting."), p));
+    }
+    for (i, device) in pending.into_iter().enumerate() {
+        let id = device.id.clone();
+        let id2 = id.clone();
+        rows = rows.child(widgets::list_row(
+            ("svc-pending", i),
+            L::Monitor,
+            device.peer.clone(),
+            Some(device.agent.clone()),
+            Some(
+                h_flex()
+                    .gap_2()
+                    .child(widgets::button(("svc-pending-ok", i), t!("Approve"), true, p).on_click(cx.listener(move |v, _, _, cx| v.approve_device(id.clone(), cx))))
+                    .child(widgets::button(("svc-pending-no", i), t!("Deny"), false, p).on_click(cx.listener(move |v, _, _, cx| v.deny_device(id2.clone(), cx))))
+                    .into_any_element(),
+            ),
+            p,
+        ));
+    }
+    rows = rows.child(div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("Trusted devices")));
+    for (i, device) in trusted.into_iter().enumerate() {
+        let id = device.id.clone();
+        rows = rows.child(widgets::list_row(
+            ("svc-trusted", i),
+            L::ShieldCheck,
+            device.peer.clone(),
+            Some(device.agent.clone()),
+            Some(
+                widgets::icon_button(("svc-trusted-x", i), L::X, "Revoke", p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.revoke_device(id.clone(), cx)))
+                    .into_any_element(),
+            ),
+            p,
+        ));
+    }
+    card("svc-approvals", L::ShieldCheck, t!("Waiting for approval").to_string(), None, rows.into_any_element(), p)
 }
 
 /// The devices signed in to the running server, each with a sign-out.

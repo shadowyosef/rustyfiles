@@ -25,6 +25,7 @@ pub struct SettingsForm {
     read_only: bool,
     show_hidden: bool,
     https: bool,
+    approval: bool,
     expires: Entity<InputState>,
     bandwidth: Entity<InputState>,
     max_upload: Entity<InputState>,
@@ -49,6 +50,7 @@ impl SettingsForm {
             read_only: prefs.read_only,
             show_hidden: prefs.show_hidden,
             https: prefs.https,
+            approval: prefs.approval,
             expires: input(prefs.expires_minutes.to_string(), "0".into(), false, cx),
             bandwidth: input(prefs.bandwidth_kbps.to_string(), "0".into(), false, cx),
             max_upload: input(prefs.max_upload_mb.to_string(), "0".into(), false, cx),
@@ -88,6 +90,7 @@ impl SettingsForm {
             read_only: self.read_only,
             show_hidden: self.show_hidden,
             https: self.https,
+            approval: self.approval,
             expires_minutes: number(&self.expires, t!("Expires after"))?,
             bandwidth_kbps: number(&self.bandwidth, t!("Bandwidth limit"))?,
             max_upload_mb: number(&self.max_upload, t!("Largest upload"))?,
@@ -140,6 +143,7 @@ impl Render for SettingsForm {
         let read_only = self.read_only;
         let show_hidden = self.show_hidden;
         let https = self.https;
+        let approval = self.approval;
         let thumbnails = self.thumbnails;
         let search = self.search;
         v_flex()
@@ -179,6 +183,12 @@ impl Render for SettingsForm {
             .child(
                 check_row("form-https", https, t!("HTTPS (the browser warns once about the certificate)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
                     this.https = !this.https;
+                    cx.notify();
+                })),
+            )
+            .child(
+                check_row("form-approval", approval, t!("Ask before a new device connects (instead of a password)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.approval = !this.approval;
                     cx.notify();
                 })),
             )

@@ -42,6 +42,7 @@ pub struct ServicesView {
     seen_trusted: usize,
     seen_peers: usize,
     seen_nearby: usize,
+    seen_approvals: usize,
     /// The last screen or camera frame a device sent.
     pub(super) last_frame: Option<Arc<RenderImage>>,
     /// Put a text that arrives over Link into the clipboard (off by default).
@@ -63,6 +64,7 @@ impl ServicesView {
         let seen_trusted = link.trusted().len();
         let seen_peers = link.peers().len();
         let seen_nearby = link.nearby().len();
+        let seen_approvals = runtime.pending_devices().len();
         // A pairing request comes from the listener thread (not from a click), so the page
         // looks again a few times a second while it exists, and draws only when something changed.
         let watch = cx.spawn(async move |this, cx| loop {
@@ -90,15 +92,17 @@ impl ServicesView {
                 let trusted = v.link.trusted().len();
                 let peers = v.link.peers().len();
                 let nearby = v.link.nearby().len();
+                let approvals = v.runtime.pending_devices().len();
                 if let Some(frame) = v.link.take_frame() {
                     v.last_frame = Some(frame);
                     changed = true;
                 }
-                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers || nearby != v.seen_nearby {
+                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers || nearby != v.seen_nearby || approvals != v.seen_approvals {
                     v.seen_pending = pending;
                     v.seen_trusted = trusted;
                     v.seen_peers = peers;
                     v.seen_nearby = nearby;
+                    v.seen_approvals = approvals;
                     v.ensure_link_qr();
                     changed = true;
                 }
@@ -127,6 +131,7 @@ impl ServicesView {
             seen_trusted,
             seen_peers,
             seen_nearby,
+            seen_approvals,
             last_frame: None,
             share_clipboard: false,
             remote: None,
@@ -387,6 +392,23 @@ impl ServicesView {
 
     pub(super) fn clear_audit(&mut self, cx: &mut Context<Self>) {
         self.runtime.clear_audit();
+        cx.notify();
+    }
+
+    /// Lets a waiting device in (the approval mode).
+    pub(super) fn approve_device(&mut self, id: String, cx: &mut Context<Self>) {
+        self.runtime.approve_device(&id);
+        cx.notify();
+    }
+
+    pub(super) fn deny_device(&mut self, id: String, cx: &mut Context<Self>) {
+        self.runtime.deny_device(&id);
+        cx.notify();
+    }
+
+    /// Forgets a device the approval mode trusted.
+    pub(super) fn revoke_device(&mut self, id: String, cx: &mut Context<Self>) {
+        self.runtime.revoke_device(&id);
         cx.notify();
     }
 

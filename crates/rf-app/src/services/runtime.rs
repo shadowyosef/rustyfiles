@@ -45,6 +45,8 @@ pub struct Prefs {
     pub roots: Vec<PathBuf>,
     /// Empty: open on the network. Set: every other device asks once.
     pub password: String,
+    /// A new device waits for Approve here instead of typing a password.
+    pub approval: bool,
     pub read_only: bool,
     pub show_hidden: bool,
     /// Serve HTTPS with the self-signed certificate share-core makes (the browser warns once).
@@ -65,6 +67,7 @@ impl Default for Prefs {
             port: DEFAULT_PORT,
             roots: Vec::new(),
             password: String::new(),
+            approval: false,
             read_only: true,
             show_hidden: false,
             https: false,
@@ -103,9 +106,16 @@ impl Prefs {
         Ok(path)
     }
 
-    /// A password set means every device has to sign in; none means open.
+    /// A password set means every device has to sign in; none means open. The
+    /// approval mode wins over both (a new device is asked here).
     pub fn access(&self) -> AccessMode {
-        if self.password.is_empty() { AccessMode::Open } else { AccessMode::Password(self.password.clone()) }
+        if self.approval {
+            AccessMode::Approval
+        } else if self.password.is_empty() {
+            AccessMode::Open
+        } else {
+            AccessMode::Password(self.password.clone())
+        }
     }
 
     pub fn permissions(&self) -> Permissions {
@@ -271,6 +281,28 @@ impl ShareRuntime {
         if let Some(server) = self.lock().server.as_ref() {
             server.state.audit.clear();
         }
+    }
+
+    /// Devices waiting for Approve (the approval mode).
+    pub fn pending_devices(&self) -> Vec<share_core::approvals::Pending> {
+        self.lock().server.as_ref().map(|s| s.state.approvals.pending()).unwrap_or_default()
+    }
+
+    pub fn approve_device(&self, id: &str) -> bool {
+        self.lock().server.as_ref().map(|s| s.state.approvals.approve(id)).unwrap_or(false)
+    }
+
+    pub fn deny_device(&self, id: &str) -> bool {
+        self.lock().server.as_ref().map(|s| s.state.approvals.deny(id)).unwrap_or(false)
+    }
+
+    /// Devices trusted by the approval mode.
+    pub fn trusted_devices(&self) -> Vec<share_core::approvals::Device> {
+        self.lock().server.as_ref().map(|s| s.state.approvals.trusted()).unwrap_or_default()
+    }
+
+    pub fn revoke_device(&self, id: &str) -> bool {
+        self.lock().server.as_ref().map(|s| s.state.approvals.revoke(id)).unwrap_or(false)
     }
 
     pub fn scanned(&self) -> bool {
