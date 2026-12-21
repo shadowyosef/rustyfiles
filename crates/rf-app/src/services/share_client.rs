@@ -37,6 +37,9 @@ pub struct Entry {
     pub kind: String,
     #[serde(default)]
     pub size: u64,
+    /// Seconds since the Unix epoch, as the device sees them.
+    #[serde(default)]
+    pub modified: u64,
 }
 
 impl Entry {
@@ -156,6 +159,26 @@ impl ShareClient {
     /// Removes one item on the device.
     pub fn delete(&self, root: &str, path: &str) -> Result<(), String> {
         self.post_json(&format!("/api/delete?root={}", encode(root)), &serde_json::json!({ "paths": [path] }))
+    }
+
+    /// Uploads a local file into the device's folder `dir` (the server's
+    /// "rename" conflict: an existing name becomes `name (2)`), and returns its
+    /// name there.
+    pub fn upload(&self, root: &str, dir: &str, file: &Path) -> Result<String, String> {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let uri = format!("/api/upload/raw?root={}&path={}&name={}&conflict=rename", encode(root), encode(dir), encode(&name));
+        let body = std::fs::File::open(file).map_err(|e| e.to_string())?;
+        let mut req = self.agent.put(format!("{}{uri}", self.base));
+        if let Some(cookie) = &self.cookie {
+            req = req.header("Cookie", cookie);
+        }
+        let resp = req.send(body).map_err(|e| e.to_string())?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(name),
+            401 => Err("the device asks for its password".into()),
+            403 => Err("the device does not allow changes".into()),
+            code => Err(format!("the device answered HTTP {code}")),
+        }
     }
 
     fn post_json(&self, uri: &str, body: &serde_json::Value) -> Result<(), String> {
@@ -281,6 +304,11 @@ mod tests {
         let dest = temp("downloaded");
         let path = client.download(&served_root.id, "hello.txt", &dest, "hello.txt").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "from the other device");
+
+        let src = root.join("up.txt");
+        std::fs::write(&src, b"up").unwrap();
+        assert_eq!(client.upload(&served_root.id, "", &src).unwrap(), "up.txt");
+        assert!(client.list(&served_root.id, "").unwrap().iter().any(|e| e.name == "up.txt"));
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&dest);

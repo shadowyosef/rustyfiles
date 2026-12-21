@@ -21,6 +21,7 @@ pub mod remote_page;
 pub mod runtime;
 pub mod share_client;
 pub mod share_page;
+pub mod sync;
 pub mod view;
 pub mod widgets;
 

@@ -32,6 +32,7 @@ notch-link-proto = { path = "../notch-link-proto" }
 qrcode = "0.14"
 percent-encoding = "2"
 base64 = "0.22"
+walkdir = "2"
 rf-player.workspace = true
 rustdecoder.workspace = true
 gpui-kit.workspace = true

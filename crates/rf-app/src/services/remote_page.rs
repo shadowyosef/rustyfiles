@@ -86,7 +86,8 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                 .items_center()
                 .px_1()
                 .pb_2()
-                .child(widgets::button("svc-remote-newdir", t!("New folder"), false, p).on_click(cx.listener(|v, _, window, cx| v.remote_new_folder(window, cx)))),
+                .child(widgets::button("svc-remote-newdir", t!("New folder"), false, p).on_click(cx.listener(|v, _, window, cx| v.remote_new_folder(window, cx))))
+                .child(widgets::button("svc-remote-sync", t!("Sync"), false, p).on_click(cx.listener(|v, _, window, cx| v.new_sync_options(window, cx)))),
         );
     }
     // the device's roots as chips

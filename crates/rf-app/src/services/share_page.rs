@@ -24,6 +24,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         .child(address_card(view, p, cx))
         .child(folders_card(view, p, cx))
         .child(devices_card(view, p, cx))
+        .child(sync_card(view, p, cx))
         .when(view.runtime.is_running() && view.prefs.approval, |d| d.child(approvals_card(view, p, cx)))
         .when(view.runtime.is_running(), |d| d.child(sessions_card(view, p, cx)).child(audit_card(view, p, cx)))
         .into_any_element()
@@ -240,6 +241,30 @@ fn approvals_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         ));
     }
     card("svc-approvals", L::ShieldCheck, t!("Waiting for approval").to_string(), None, rows.into_any_element(), p)
+}
+
+/// The folder syncs set up (made from a device's open folder).
+fn sync_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let setups = view.sync_setups.clone();
+    let mut rows = v_flex().gap_1();
+    if setups.is_empty() {
+        rows = rows.child(widgets::empty_state(t!("No sync yet. Open a device's folder and press Sync."), p));
+    }
+    for (i, setup) in setups.into_iter().enumerate() {
+        let run = widgets::button(("svc-sync-run", i), t!("Run"), true, p).on_click(cx.listener(move |v, _, _, cx| v.run_sync(i, cx)));
+        let remove = widgets::icon_button(("svc-sync-del", i), L::X, "Remove", p).on_click(cx.listener(move |v, _, _, cx| v.remove_sync(i, cx)));
+        let note = format!("{} · {}", setup.direction_label(), if setup.delete_missing { t!("deletes missing") } else { t!("keeps extras") });
+        rows = rows.child(widgets::list_row(
+            ("svc-sync", i),
+            L::Folder,
+            setup.label(),
+            Some(note),
+            Some(h_flex().gap_2().child(run).child(remove).into_any_element()),
+            p,
+        ));
+    }
+    let running = view.syncing.clone().map(|r| div().text_xs().text_color(p.text_secondary).child(r).into_any_element());
+    card("svc-syncs", L::RefreshCw, t!("Folder sync").to_string(), running, rows.into_any_element(), p)
 }
 
 /// The devices signed in to the running server, each with a sign-out.

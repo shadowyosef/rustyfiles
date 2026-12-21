@@ -8102,6 +8102,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "velopack",
+ "walkdir",
  "windows",
  "windows-registry",
  "zstd",

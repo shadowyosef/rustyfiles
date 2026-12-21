@@ -20,7 +20,7 @@ use crate::theme::Palette;
 use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
-use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page};
+use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -52,6 +52,9 @@ pub struct ServicesView {
     /// The device being browsed from inside the app, and the sign-ins of this run.
     pub(super) remote: Option<RemoteShare>,
     share_sessions: HashMap<String, String>,
+    /// The folder syncs set up (sync.toml), and the one running now.
+    pub(super) sync_setups: Vec<sync::SyncSetup>,
+    pub(super) syncing: Option<String>,
     _watch: Task<()>,
 }
 
@@ -140,6 +143,8 @@ impl ServicesView {
             allow_input,
             remote: None,
             share_sessions: HashMap::new(),
+            sync_setups: sync::load_setups(),
+            syncing: None,
             _watch: watch,
         };
         view.ensure_qr();
@@ -657,6 +662,121 @@ impl ServicesView {
             window,
             cx,
         );
+    }
+
+    /// The options of a new sync (from the remote page), then the local folder.
+    pub(super) fn new_sync_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let direction = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let conflict = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let delete = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (d, c, del) = (direction.clone(), conflict.clone(), delete.clone());
+        let me = cx.entity().downgrade();
+        prompt::show_with_checks(
+            t!("New sync"),
+            Some(t!("The local folder is asked for next.").to_string()),
+            vec![
+                prompt::Choice { label: t!("Direction").into(), options: vec![t!("Both").into(), t!("Push").into(), t!("Pull").into()], selected: d },
+                prompt::Choice { label: t!("On a conflict").into(), options: vec![t!("The newer wins").into(), t!("Skip").into()], selected: c },
+            ],
+            vec![prompt::Check { label: t!("Delete files missing on one side").into(), note: "".into(), on: del }],
+            vec![
+                Button::new(t!("Create"), Kind::Primary, move |_, _, cx| {
+                    let direction = match direction.get() {
+                        1 => sync::Direction::Push,
+                        2 => sync::Direction::Pull,
+                        _ => sync::Direction::Both,
+                    };
+                    let conflict = if conflict.get() == 1 { sync::Conflict::Skip } else { sync::Conflict::NewerWins };
+                    let delete_missing = delete.get();
+                    let _ = me.update(cx, |v, cx| v.create_sync(direction, conflict, delete_missing, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            None,
+            window,
+            cx,
+        );
+    }
+
+    /// Asks for the local folder (the native dialog) and saves the setup.
+    fn create_sync(&mut self, direction: sync::Direction, conflict: sync::Conflict, delete_missing: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.as_ref() else { return };
+        let (remote_base, remote_root, remote_path) = (session.client.base().to_string(), session.root.clone(), session.path.clone());
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose the folder to sync"), rf_win::dialogs::Pick::Folder));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(local)) = rx.await else { return };
+            let setup = sync::SyncSetup {
+                local,
+                remote_base,
+                remote_root,
+                remote_path,
+                direction,
+                conflict,
+                delete_missing,
+                exclusions: sync::default_exclusions(),
+            };
+            let _ = this.update(cx, |v, cx| {
+                let mut setups = v.sync_setups.clone();
+                setups.push(setup);
+                match sync::save_setups(&setups) {
+                    Ok(()) => {
+                        v.sync_setups = setups;
+                        v.notice = Some(t!("Sync saved").to_string());
+                        v.error = None;
+                    }
+                    Err(e) => v.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs one saved sync in the background (its plan is read from both sides first).
+    pub(super) fn run_sync(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(setup) = self.sync_setups.get(index).cloned() else { return };
+        let label = setup.label();
+        self.syncing = Some(label.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let client = ShareClient::new(&setup.remote_base);
+                let local = sync::scan_local(&setup.local, &setup.exclusions, 20000)?;
+                let remote = sync::scan_remote(&client, &setup.remote_root, &setup.remote_path, &setup.exclusions, 20000)?;
+                let plan = sync::plan(&local, &remote, &setup);
+                let n = plan.actions.len();
+                let report = if plan.is_empty() {
+                    sync::Report { conflicts: plan.conflicts.clone(), ..Default::default() }
+                } else {
+                    sync::run(&client, &setup, &plan, |_| {})
+                };
+                Ok::<_, String>((n, report))
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok((n, report)) => v.notice = Some(format!("{label}: {n} {} · {}", t!("actions"), report.summary())),
+                    Err(e) => v.error = Some(format!("{label}: {e}")),
+                }
+                v.syncing = None;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Removes one saved sync.
+    pub(super) fn remove_sync(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.sync_setups.len() {
+            self.sync_setups.remove(index);
+            if let Err(e) = sync::save_setups(&self.sync_setups) {
+                self.error = Some(e.to_string());
+            }
+        }
+        cx.notify();
     }
 
     /// The root the remote browser is on (the breadcrumb's first crumb).
