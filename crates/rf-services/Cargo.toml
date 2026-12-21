@@ -1,0 +1,34 @@
+[package]
+name = "rf-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+futures.workspace = true
+
+# The Web Share server: a small axum app on its own tokio runtime thread.
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "fs", "io-util", "macros"] }
+tokio-util = { version = "0.7", features = ["io"] }
+
+# Device discovery on the local network (the same crate rf-nearby uses for Ferry).
+mdns-sd = "0.13"
+
+# Talking to another device's Web Share server.
+ureq = "3.5"
+
+# Basic Auth and the stored password hash.
+base64 = "0.22"
+argon2 = "0.6"
+
+# Query strings and content types.
+percent-encoding = "2"
+mime_guess = "2"
