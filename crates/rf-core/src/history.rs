@@ -24,6 +24,8 @@ pub enum Location {
     /// A page of the Services section of the sidebar (`rf-app/src/services/`):
     /// `"web-share"` is the Web Share server.
     Service(String),
+    /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
+    WhatsNew,
 }
 
 impl Location {
@@ -117,7 +119,7 @@ impl Location {
             },
             Location::Search { root, .. } => Some(Location::Path(root.clone())),
             Location::DiskUsage(p) => Some(Location::Path(p.clone())),
-            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::Service(_) => {
+            Location::RecycleBin | Location::Settings | Location::Tag(_) | Location::Library { .. } | Location::Downloads | Location::Service(_) | Location::WhatsNew => {
                 Some(Location::Home)
             }
             Location::Shell { parsing, .. } => Some(shell_parent(parsing)),
@@ -142,6 +144,7 @@ impl Location {
             Location::Service(id) if id == "link" => "Link".into(),
             Location::Service(id) if id == "system" => "System".into(),
             Location::Service(id) => id.clone(),
+            Location::WhatsNew => "Yenilikler".into(),
             Location::Path(p) => display_name(p),
         }
     }

@@ -388,9 +388,19 @@ struct DwmFacts {
 /// is made or its glass changes shape), and a command for the window asks again at once (`Engine::command`).
 const DWM_ASK_EVERY: Duration = Duration::from_millis(250);
 
+/// `DWM_CLOAKED_APP`: the window's own app cloaked it.
+const CLOAKED_BY_APP: u32 = 1;
+
+/// Whether a window whose `DWMWA_CLOAKED` is `value` is off the screen for the glass. A window opening with the glass
+/// (`set_opening`) is cloaked by its own app until the glass has drawn: that cloak alone does not count. Pure.
+fn counts_as_cloaked(value: u32, opening: bool) -> bool {
+    if opening { value & !CLOAKED_BY_APP != 0 } else { value != 0 }
+}
+
 unsafe fn ask_dwm(h: HWND, now: Instant) -> DwmFacts {
     let mut cloaked = 0u32;
-    let cloaked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32).is_ok() && cloaked != 0;
+    let asked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32).is_ok();
+    let cloaked = asked && counts_as_cloaked(cloaked, super::is_opening(h.0 as isize));
     // What the system does with the corners: the attribute does not exist before Windows 11 (the call fails: square corners there).
     let mut pref = DWMWCP_DEFAULT;
     let round = if DwmGetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &mut pref as *mut _ as *mut c_void, size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32).is_err() || pref == DWMWCP_DONOTROUND {
@@ -1030,8 +1040,6 @@ struct Engine {
     /// The popup menus among the windows `foreign` holds (a menu is told from a glass window by its class at the scan; the set
     /// remembers it for the time the window is held after it left the scan).
     menus: BTreeSet<isize>,
-    /// A glass window of another process of ours was seen at the last scan (above or below ours): the turn then stays as short as the scan.
-    foreign_seen: bool,
     /// Why the thread woke (statistics).
     turns: Turns,
     last_access_check: Instant,
@@ -1131,7 +1139,6 @@ impl Engine {
             last_scan: Instant::now(),
             scan_now: false,
             menus: BTreeSet::new(),
-            foreign_seen: false,
             turns: Turns::default(),
             last_access_check: Instant::now(),
             access_job: None,
@@ -1277,7 +1284,7 @@ impl Engine {
             let ms = quiet_wait_ms(self.mode, self.wins.values().any(|w| w.active() && w.lenses.occupied()));
             // Seen glass but none in front: nothing it would notice in time needs a shorter wait (`rest.rs`). Only for a capture session,
             // whose wait also ends for a command; Desktop Duplication's cannot be interrupted, so a longer wait would delay a lens.
-            rest::quiet_wait_ms(ms, self.mode == CaptureMode::Session, self.none_in_front(), self.foreign_seen)
+            rest::quiet_wait_ms(ms, self.mode == CaptureMode::Session, self.none_in_front())
         } else if self.mode == CaptureMode::Session && self.none_in_front() {
             // NOT QUIET, BUT NOTHING IN FRONT. The short wait exists to notice a glass window that MOVES (nothing says so: its place is
             // read every turn), and a window that is neither in front nor under the pointer is not being dragged. Everything else it
@@ -1902,8 +1909,6 @@ impl Engine {
         let margin = seen.iter().filter_map(|w| w.geo).map(|g| region_pad(g.scale())).max().unwrap_or(0) as i32;
         let mine: BTreeSet<isize> = self.wins.keys().copied().collect();
         let (order, menus) = crossproc::scan(&mine);
-        // (a menu is no glass window: it does not shorten the quiet wait the way a glass window of another process does)
-        self.foreign_seen = order.iter().any(|e| !e.mine && !menus.contains(&e.hwnd));
         let wanted = crossproc::foreign_above(&order, margin);
         self.foreign.update(&wanted, now, wgc::is_window);
         // the held windows, each to its list: the menus (any program's) apart from the glass windows of our other processes
@@ -2198,7 +2203,6 @@ impl Engine {
         set_mode(CaptureMode::Off);
         self.excl = Exclusion::default();
         self.foreign = Foreign::default();
-        self.foreign_seen = false;
         super::set_not_front(BTreeSet::new());
     }
 }
@@ -2207,6 +2211,16 @@ impl Engine {
 mod tests {
     use super::super::LookParams;
     use super::*;
+
+    /// A window opening with the glass is cloaked by its own app until the glass has drawn: only that cloak is let through.
+    #[test]
+    fn only_an_opening_windows_own_cloak_counts_as_shown() {
+        assert!(!counts_as_cloaked(0, false));
+        assert!(counts_as_cloaked(CLOAKED_BY_APP, false), "a window its app hid for another reason stays hidden");
+        assert!(!counts_as_cloaked(CLOAKED_BY_APP, true));
+        assert!(counts_as_cloaked(2, true), "the shell's cloak (another virtual desktop) still counts");
+        assert!(counts_as_cloaked(CLOAKED_BY_APP | 4, true), "cloaked through its owner too");
+    }
 
     #[test]
     fn only_the_users_ordinary_input_desktop_may_be_captured() {
@@ -2839,10 +2853,6 @@ mod tests {
         e.wins.insert(1, a);
         assert!(e.none_in_front());
         assert_eq!(e.frame_wait_ms(), 100, "twice the 50 ms of a quiet desktop with something in front");
-        // a glass window of another process was seen at the last scan: the turn stays as short as the scan (crossproc.rs)
-        e.foreign_seen = true;
-        assert_eq!(e.frame_wait_ms(), QUIET_WAIT_MS);
-        e.foreign_seen = false;
         let mut b = settled_window(2, geo_at(500, 0, 400, 300, 1));
         b.care = Care::Front;
         e.wins.insert(2, b);
