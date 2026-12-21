@@ -28,15 +28,33 @@ use crate::server::ShareState;
 /// The router of the server (`server::start_server` hands it to axum).
 pub fn router(state: ShareState) -> Router {
     let open = Router::new().route("/api/info", get(info));
+    // Writes also need the app's own header: Basic Auth may already be cached by
+    // a browser, and a web page of another site cannot set a header of its own
+    // (no CORS preflight passes here), so a form or a link cannot make a change.
+    let writes = Router::new()
+        .route("/api/upload", put(upload))
+        .route("/api/mkdir", post(mkdir))
+        .route("/api/delete", delete(remove))
+        .route_layer(middleware::from_fn(same_app));
     let guarded = Router::new()
         .route("/", get(page))
         .route("/api/list", get(list))
         .route("/api/download", get(download))
-        .route("/api/upload", put(upload))
-        .route("/api/mkdir", post(mkdir))
-        .route("/api/delete", delete(remove))
+        .merge(writes)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
     open.merge(guarded).with_state(state)
+}
+
+/// The header a write from the app carries (`X-RustyFiles: 1`).
+const APP_HEADER: &str = "x-rustyfiles";
+
+async fn same_app(req: Request, next: Next) -> Response {
+    let from_app = req.headers().get(APP_HEADER).is_some_and(|v| v.as_bytes() == b"1");
+    if from_app {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "writes are for the rustyfiles app only").into_response()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -23,6 +23,10 @@ crates/rf-services/          the network side, headless and portable (no GPUI)
   src/discovery.rs           mDNS _rustyfiles-webshare._tcp.local.
   src/client.rs              browsing another device's server
 
+Write requests (`upload`, `mkdir`, `delete`) also carry `X-RustyFiles: 1`:
+Basic Auth may be cached by a browser, a header of our own cannot come from
+another site's page.
+
 crates/rf-app/src/services/  the UI (GPUI, in the app's own palette)
   runtime.rs                 server and discovery in a process-wide static (they outlive the page)
   view.rs                    ServicesView (a Location::Service tab)

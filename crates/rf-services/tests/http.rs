@@ -24,13 +24,17 @@ struct Fixture {
 }
 
 fn fixture(tag: &str) -> Fixture {
+    fixture_with(tag, true)
+}
+
+fn fixture_with(tag: &str, read_only: bool) -> Fixture {
     let root = temp_root(tag);
     let config = ShareConfig {
         root: Some(root.clone()),
         port: 0,
         username: "user".into(),
         password_hash: hash_password("secret").unwrap(),
-        read_only: true,
+        read_only,
     };
     let state = ShareState::new(&config, "Test PC", "test-pc").unwrap();
     let server = start_server(state, 0).unwrap();
@@ -115,8 +119,71 @@ fn a_read_only_server_writes_nothing() {
         .agent
         .put(format!("{}/api/upload?path=new.txt", f.base))
         .header("Authorization", &f.auth)
+        .header("X-RustyFiles", "1")
         .send(b"nope".as_slice())
         .unwrap();
     assert_eq!(resp.status().as_u16(), 403);
     assert!(!f.root.join("new.txt").exists());
+}
+
+#[test]
+fn a_writable_server_uploads_makes_folders_and_deletes() {
+    let f = fixture_with("writable", false);
+    let resp = f
+        .agent
+        .put(format!("{}/api/upload?path=from%20phone.txt", f.base))
+        .header("Authorization", &f.auth)
+        .header("X-RustyFiles", "1")
+        .send(b"hello from the phone".as_slice())
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(std::fs::read_to_string(f.root.join("from phone.txt")).unwrap(), "hello from the phone");
+
+    let resp = f
+        .agent
+        .post(format!("{}/api/mkdir?path=from%20phone", f.base))
+        .header("Authorization", &f.auth)
+        .header("X-RustyFiles", "1")
+        .send_empty()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(f.root.join("from phone").is_dir());
+
+    let resp = f
+        .agent
+        .delete(format!("{}/api/delete?path=from%20phone.txt", f.base))
+        .header("Authorization", &f.auth)
+        .header("X-RustyFiles", "1")
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(!f.root.join("from phone.txt").exists());
+}
+
+#[test]
+fn a_write_without_the_app_header_is_refused() {
+    // Basic Auth alone is not enough: a browser may send it for a page of another site.
+    let f = fixture_with("writable-noheader", false);
+    let resp = f
+        .agent
+        .put(format!("{}/api/upload?path=x.txt", f.base))
+        .header("Authorization", &f.auth)
+        .send(b"x".as_slice())
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(!f.root.join("x.txt").exists());
+}
+
+#[test]
+fn a_write_out_of_the_root_is_forbidden() {
+    let f = fixture_with("writable-escape", false);
+    let resp = f
+        .agent
+        .put(format!("{}/api/upload?path=../outside.txt", f.base))
+        .header("Authorization", &f.auth)
+        .header("X-RustyFiles", "1")
+        .send(b"x".as_slice())
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(!f.root.parent().unwrap().join("outside.txt").exists());
 }
