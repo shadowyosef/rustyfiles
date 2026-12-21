@@ -185,6 +185,20 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    let allow_input = view.allow_input;
+    body = body.child(card(
+        L::Monitor,
+        t!("Remote control").to_string(),
+        v_flex()
+            .gap_2()
+            .child(
+                widgets::switch_row("link-input", allow_input, t!("Allow the connected device to move the pointer and type").to_string(), p)
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_input(cx))),
+            )
+            .child(div().text_xs().text_color(p.danger).child(t!("Only turn this on for a device you trust: it can do anything you can.")))
+            .into_any_element(),
+        p,
+    ));
     let trusted = view.link.trusted();
     let mut list = v_flex().gap_1();
     if trusted.is_empty() {

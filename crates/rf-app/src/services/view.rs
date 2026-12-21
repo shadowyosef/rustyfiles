@@ -47,6 +47,8 @@ pub struct ServicesView {
     pub(super) last_frame: Option<Arc<RenderImage>>,
     /// Put a text that arrives over Link into the clipboard (off by default).
     pub(super) share_clipboard: bool,
+    /// Whether a connected device may move the pointer and type (off by default).
+    pub(super) allow_input: bool,
     /// The device being browsed from inside the app, and the sign-ins of this run.
     pub(super) remote: Option<RemoteShare>,
     share_sessions: HashMap<String, String>,
@@ -65,6 +67,7 @@ impl ServicesView {
         let seen_peers = link.peers().len();
         let seen_nearby = link.nearby().len();
         let seen_approvals = runtime.pending_devices().len();
+        let allow_input = link.input_allowed();
         // A pairing request comes from the listener thread (not from a click), so the page
         // looks again a few times a second while it exists, and draws only when something changed.
         let watch = cx.spawn(async move |this, cx| loop {
@@ -134,6 +137,7 @@ impl ServicesView {
             seen_approvals,
             last_frame: None,
             share_clipboard: false,
+            allow_input,
             remote: None,
             share_sessions: HashMap::new(),
             _watch: watch,
@@ -498,6 +502,13 @@ impl ServicesView {
     /// Turns putting received clipboard texts into the clipboard on or off.
     pub(super) fn toggle_share_clipboard(&mut self, cx: &mut Context<Self>) {
         self.share_clipboard = !self.share_clipboard;
+        cx.notify();
+    }
+
+    /// Lets the connected devices control the pointer and keyboard, or stops them.
+    pub(super) fn toggle_input(&mut self, cx: &mut Context<Self>) {
+        self.allow_input = !self.allow_input;
+        self.link.set_input_allowed(self.allow_input);
         cx.notify();
     }
 

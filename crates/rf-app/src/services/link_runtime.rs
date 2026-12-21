@@ -217,6 +217,15 @@ impl LinkRuntime {
         self.channels().disconnect(name);
     }
 
+    /// Whether a connected device may control the pointer and keyboard.
+    pub fn input_allowed(&self) -> bool {
+        self.channels().input_allowed()
+    }
+
+    pub fn set_input_allowed(&self, on: bool) {
+        self.channels().set_input_allowed(on);
+    }
+
     /// Starts listening on [`LINK_PORT`].
     pub fn start(&self) -> Result<(), String> {
         let mut inner = self.lock();

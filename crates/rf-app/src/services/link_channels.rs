@@ -51,6 +51,8 @@ struct Inner {
     inbox: Mutex<VecDeque<Incoming>>,
     /// The last screen or camera frame (replaced, never queued: only the newest matters).
     frame: Mutex<Option<Arc<RenderImage>>>,
+    /// Whether a connected device may move the pointer and type (off by default).
+    input_allowed: Arc<AtomicBool>,
     save_dir: PathBuf,
 }
 
@@ -67,7 +69,13 @@ const CHUNK: usize = 32 * 1024;
 impl Channels {
     /// `save_dir`: where files from the other devices are written.
     pub fn new(save_dir: PathBuf) -> Self {
-        Self(Arc::new(Inner { peers: Mutex::new(Vec::new()), inbox: Mutex::new(VecDeque::new()), frame: Mutex::new(None), save_dir }))
+        Self(Arc::new(Inner {
+            peers: Mutex::new(Vec::new()),
+            inbox: Mutex::new(VecDeque::new()),
+            frame: Mutex::new(None),
+            input_allowed: Arc::new(AtomicBool::new(false)),
+            save_dir,
+        }))
     }
 
     /// Registers a paired peer and starts reading it on its own thread.
@@ -115,6 +123,15 @@ impl Channels {
     /// The newest screen or camera frame, once.
     pub fn take_frame(&self) -> Option<Arc<RenderImage>> {
         lock(&self.0.frame).take()
+    }
+
+    /// Whether a device may control the pointer and keyboard.
+    pub fn input_allowed(&self) -> bool {
+        self.0.input_allowed.load(Ordering::Relaxed)
+    }
+
+    pub fn set_input_allowed(&self, on: bool) {
+        self.0.input_allowed.store(on, Ordering::Relaxed);
     }
 
     /// Sends `path` to every connected device (offer, chunks, done). Blocking:
@@ -229,6 +246,11 @@ fn dispatch(peer: Arc<Mutex<Peer>>, stop: Arc<AtomicBool>, inner: Arc<Inner>) {
             Some(Message::ModuleSync { module, kind, payload }) => {
                 let short: String = payload.to_string().chars().take(120).collect();
                 push(&inner, Incoming::Notice(format!("{module} · {kind}: {short}")));
+            }
+            Some(Message::Input { event }) => {
+                if inner.input_allowed.load(Ordering::Relaxed) {
+                    crate::services::input::inject(&event.kind, event.x, event.y, &event.key);
+                }
             }
             Some(Message::FileOffer { name, .. }) => {
                 let path = unique(&inner.save_dir.join(safe_name(&name)));

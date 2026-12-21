@@ -11,6 +11,7 @@
 
 pub mod forms;
 pub mod header;
+pub mod input;
 pub mod link_channels;
 pub mod link_page;
 pub mod link_runtime;
