@@ -837,6 +837,15 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// Adds the tray icon (it stays until the app closes: Windows has no text there, only the hover tip).
+    pub(super) fn show_system_tray(&mut self, cx: &mut Context<Self>) {
+        let mut prefs = self.system.prefs();
+        prefs.tray = true;
+        let _ = self.system.save_prefs(prefs);
+        super::system_tray::start();
+        cx.notify();
+    }
+
     /// The root the remote browser is on (the breadcrumb's first crumb).
     pub(super) fn remote_root(&self) -> String {
         self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()

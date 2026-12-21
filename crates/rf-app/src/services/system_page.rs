@@ -3,6 +3,7 @@
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_sysmon::{Snapshot, quota};
 
@@ -40,7 +41,8 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             )
             .child(div().flex_1())
             .child(widgets::button("sys-settings", t!("Settings"), false, p).on_click(cx.listener(|v, _, window, cx| v.open_system_settings(window, cx))))
-            .child(widgets::button("sys-widget", if prefs.widget { t!("Hide from the taskbar") } else { t!("Show on the taskbar") }, false, p).on_click(cx.listener(|v, _, _, cx| v.toggle_system_widget(cx)))),
+            .child(widgets::button("sys-widget", if prefs.widget { t!("Hide from the taskbar") } else { t!("Show on the taskbar") }, false, p).on_click(cx.listener(|v, _, _, cx| v.toggle_system_widget(cx))))
+            .when(!prefs.tray, |d| d.child(widgets::button("sys-tray", t!("Show in the notification area"), false, p).on_click(cx.listener(|v, _, _, cx| v.show_system_tray(cx))))),
     );
     let mut grid = h_flex().gap_2().flex_wrap();
     for id in prefs.visible() {
