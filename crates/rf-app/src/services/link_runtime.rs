@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 use notch_link::discovery::{self, Beacon};
 use notch_link::identity::Identity;
-use notch_link::pairing;
+use notch_link::pairing::{self, Paired};
 use notch_link::peer::Peer;
+use notch_link::transport::{self, Target};
 use notch_link::trusted::TrustedStore;
 use notch_link_proto::{DeviceInfo, Platform};
 
@@ -83,6 +84,9 @@ struct Inner {
     nearby: Arc<Mutex<Vec<Nearby>>>,
     beacon_stop: Option<Arc<AtomicBool>>,
     beacon_thread: Option<std::thread::JoinHandle<()>>,
+    /// The relay's address (empty: the local network only) and its waiting thread.
+    relay: String,
+    relay_thread: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     error: Option<String>,
 }
 
@@ -102,6 +106,8 @@ pub fn runtime() -> &'static LinkRuntime {
         nearby: Arc::new(Mutex::new(Vec::new())),
         beacon_stop: None,
         beacon_thread: None,
+        relay: load_relay(),
+        relay_thread: None,
         error: None,
     }))))
 }
@@ -263,6 +269,7 @@ impl LinkRuntime {
         } else {
             log::warn!("link: no UDP socket for the beacon");
         }
+        start_relay_thread(&mut inner);
         inner.running = true;
         inner.error = None;
         inner.stop = stop;
@@ -272,14 +279,18 @@ impl LinkRuntime {
 
     /// Stops listening (a pairing in progress ends by itself).
     pub fn stop(&self) {
-        let (stop, thread, beacon_stop, beacon_thread) = {
+        let (stop, thread, beacon_stop, beacon_thread, relay_thread) = {
             let mut inner = self.lock();
             inner.running = false;
-            (inner.stop.clone(), inner.thread.take(), inner.beacon_stop.take(), inner.beacon_thread.take())
+            (inner.stop.clone(), inner.thread.take(), inner.beacon_stop.take(), inner.beacon_thread.take(), inner.relay_thread.take())
         };
         stop.store(true, Ordering::Relaxed);
         if let Some(beacon_stop) = beacon_stop {
             beacon_stop.store(true, Ordering::Relaxed);
+        }
+        // (not joined: it may be waiting on the relay for a while; it ends at its read timeout)
+        if let Some((relay_stop, _)) = relay_thread {
+            relay_stop.store(true, Ordering::Relaxed);
         }
         if let Some(thread) = thread {
             let _ = thread.join();
@@ -299,6 +310,25 @@ impl LinkRuntime {
         list
     }
 
+    /// The relay address (empty: the local network only).
+    pub fn relay(&self) -> String {
+        self.lock().relay.clone()
+    }
+
+    /// Sets (or with an empty text clears) the relay, saved in `link.toml`; a
+    /// running Link joins its room on the next round.
+    pub fn set_relay(&self, address: String) {
+        let address = address.trim().to_string();
+        if let Err(e) = save_relay(&address) {
+            log::warn!("link.toml: {e}");
+        }
+        let mut inner = self.lock();
+        inner.relay = address;
+        if inner.running {
+            start_relay_thread(&mut inner);
+        }
+    }
+
     /// Pairs with a nearby device using the code it shows (it approves there).
     pub fn pair_with(&self, host: &str, port: u16, code: &str) -> Result<(), String> {
         if !self.is_running() {
@@ -307,19 +337,17 @@ impl LinkRuntime {
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
             return Err("the code is six digits".into());
         }
-        let addr: SocketAddr = format!("{host}:{port}").parse().map_err(|_| "bad address".to_string())?;
-        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        let relay = self.relay();
+        let mut stream = if relay.is_empty() {
+            let addr: SocketAddr = format!("{host}:{port}").parse().map_err(|_| "bad address".to_string())?;
+            TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?
+        } else {
+            transport::connect(&Target::relay(relay, code)).map_err(|e| e.to_string())?
+        };
         let identity = Identity::load_or_create();
         let paired = pairing::request(&mut stream, &identity, code, our_device())?;
-        let notch_link::pairing::Paired { peer: device, peer_key, session } = paired;
-        {
-            let inner = self.lock();
-            let mut trusted = Shared::lock(&inner.shared.trusted);
-            trusted.add(&device.name, &platform_name(&device.platform), peer_key);
-            trusted.save();
-        }
-        let peer = Peer::from_session(stream, session).map_err(|e| e.to_string())?;
-        self.channels().add(peer, device);
+        let shared = self.lock().shared.clone();
+        keep_peer(stream, paired, &shared);
         Ok(())
     }
 }
@@ -360,29 +388,101 @@ fn beacon_loop(announcer: UdpSocket, listener: UdpSocket, me: Beacon, stop: Arc<
     }
 }
 
+/// Joins the relay's room for the current code and waits for a pairing there
+/// (the two devices meet without a direct address).
+fn relay_loop(relay: String, identity: Identity, shared: Shared, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        let code = Shared::lock(&shared.code).clone();
+        let Ok(mut stream) = transport::connect(&Target::relay(relay.clone(), &code)) else {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        // A room nobody joined ends at the timeout, so a new code is read soon.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+        let result = pairing::respond(&mut stream, &identity, &code, our_device(), |peer| approve(&shared, peer));
+        if let Ok(paired) = result {
+            keep_peer(stream, paired, &shared);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Starts (or restarts) the relay thread of a running Link.
+fn start_relay_thread(inner: &mut Inner) {
+    if let Some((stop, _)) = inner.relay_thread.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    if inner.relay.is_empty() {
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let shared = inner.shared.clone();
+    let identity = Identity::load_or_create();
+    let relay = inner.relay.clone();
+    if let Ok(thread) = std::thread::Builder::new().name("rf-link-relay".into()).spawn(move || relay_loop(relay, identity, shared, stop_thread)) {
+        inner.relay_thread = Some((stop, thread));
+    }
+}
+
+/// The relay address kept between runs (`link.toml` in the app's data folder).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct LinkPrefs {
+    #[serde(default)]
+    relay: String,
+}
+
+fn link_config_path() -> std::path::PathBuf {
+    crate::settings::app_dir().unwrap_or_else(std::env::temp_dir).join("link.toml")
+}
+
+fn load_relay() -> String {
+    std::fs::read_to_string(link_config_path())
+        .ok()
+        .and_then(|text| toml::from_str::<LinkPrefs>(&text).ok())
+        .map(|p| p.relay)
+        .unwrap_or_default()
+}
+
+fn save_relay(relay: &str) -> std::io::Result<()> {
+    let path = link_config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = toml::to_string(&LinkPrefs { relay: relay.to_string() }).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
 /// One pairing: the code is checked in the handshake, then the user decides.
 fn pair(mut stream: std::net::TcpStream, identity: Identity, shared: Shared) {
     let code = Shared::lock(&shared.code).clone();
-    let result = pairing::respond(&mut stream, &identity, &code, our_device(), |peer| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        *Shared::lock(&shared.decision) = Some(tx);
-        *Shared::lock(&shared.pending) = Some(Pending { name: peer.name.clone(), platform: platform_name(&peer.platform) });
-        let answer = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
-        *Shared::lock(&shared.pending) = None;
-        *Shared::lock(&shared.decision) = None;
-        answer
-    });
+    let result = pairing::respond(&mut stream, &identity, &code, our_device(), |peer| approve(&shared, peer));
     if let Ok(paired) = result {
-        let notch_link::pairing::Paired { peer: device, peer_key, session } = paired;
-        {
-            let mut trusted = Shared::lock(&shared.trusted);
-            trusted.add(&device.name, &platform_name(&device.platform), peer_key);
-            trusted.save();
-        }
-        // The session stays open: the channels (clipboard, files) read it from their thread.
-        if let Ok(peer) = Peer::from_session(stream, session) {
-            shared.channels.add(peer, device);
-        }
+        keep_peer(stream, paired, &shared);
+    }
+}
+
+/// The page's answer (Approve / Reject) for one pairing request.
+fn approve(shared: &Shared, peer: &DeviceInfo) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    *Shared::lock(&shared.decision) = Some(tx);
+    *Shared::lock(&shared.pending) = Some(Pending { name: peer.name.clone(), platform: platform_name(&peer.platform) });
+    let answer = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+    *Shared::lock(&shared.pending) = None;
+    *Shared::lock(&shared.decision) = None;
+    answer
+}
+
+/// Saves the trusted device and keeps the session's channels open.
+fn keep_peer(stream: std::net::TcpStream, paired: Paired, shared: &Shared) {
+    let Paired { peer: device, peer_key, session } = paired;
+    {
+        let mut trusted = Shared::lock(&shared.trusted);
+        trusted.add(&device.name, &platform_name(&device.platform), peer_key);
+        trusted.save();
+    }
+    if let Ok(peer) = Peer::from_session(stream, session) {
+        shared.channels.add(peer, device);
     }
 }
 

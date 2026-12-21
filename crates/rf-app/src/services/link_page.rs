@@ -111,6 +111,18 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         ));
     }
     body = body.child(card(L::Wifi, t!("Nearby devices").to_string(), near.into_any_element(), p));
+    let relay = view.link.relay();
+    body = body.child(card(
+        L::Wifi,
+        t!("Relay").to_string(),
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().text_sm().truncate().child(if relay.is_empty() { t!("Not set (the local network only)").to_string() } else { relay.clone() }))
+            .child(widgets::button("link-relay-set", t!("Change"), false, p).on_click(cx.listener(|v, _, window, cx| v.ask_relay(window, cx))))
+            .into_any_element(),
+        p,
+    ));
     if let Some(frame) = view.last_frame.clone() {
         body = body.child(card(
             L::Monitor,

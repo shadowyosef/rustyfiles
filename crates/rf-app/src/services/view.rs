@@ -634,6 +634,31 @@ impl ServicesView {
         .detach();
     }
 
+    /// The relay address (for pairing when the two devices are not on one network).
+    pub(super) fn ask_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        let current = self.link.relay();
+        prompt::show(
+            t!("Relay"),
+            Some(t!("The relay's address (host:port). Leave empty for the local network only.").to_string()),
+            Some((current, "relay.example.com:45790".to_string())),
+            vec![
+                Button::new(t!("Save"), Kind::Primary, move |text, _, cx| {
+                    let address = text.unwrap_or_default().trim().to_string();
+                    let _ = me.update(cx, |v, cx| {
+                        v.link.set_relay(address);
+                        v.notice = Some(t!("Relay saved").to_string());
+                        cx.notify();
+                    });
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// The root the remote browser is on (the breadcrumb's first crumb).
     pub(super) fn remote_root(&self) -> String {
         self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()
