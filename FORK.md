@@ -24,6 +24,8 @@ crates/notch-link-proto/     its wire types
 crates/notch-relay/          the relay that pairs two peers by room
 crates/rf-sysmon/            the System monitor (CPU, RAM, disks, network, quota),
                              headless and portable (no GPUI)
+crates/rf-azkar/             Azkar's engine: adhkar, tasbih, routines, daily
+                             counters, reminders and their schedule (no GPUI)
 crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
   link_runtime.rs            Link's identity, listener, code and trusted devices
@@ -36,6 +38,10 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   system_runtime.rs          the monitor, its preferences (system.toml) and the quota in a static
   system_page.rs             the System page (metrics in the user's order)
   system_forms.rs            the System settings dialog
+  azkar_runtime.rs           the Azkar store, counters and due reminders in a static
+  azkar_page.rs              the Azkar page (counters, routines, reminders)
+  azkar_forms.rs             the Azkar settings dialog
+  azkar_island.rs            the reminder island window (and the toast it can post)
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
   link_channels.rs           connected devices: clipboard, files in and out, notices
   input.rs                   the pointer / keyboard a linked device sends (off by default)
@@ -54,11 +60,11 @@ Keep this list exact: every rebase reads it.
 | File | What is ours |
 |---|---|
 | `Cargo.toml` | `crates/rf-services` in `members`, and the workspace dependency |
-| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto`, `rf-sysmon` and `qrcode` |
-| `crates/rf-app/src/lib.rs` | `mod services;` |
+| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto`, `rf-sysmon`, `rf-azkar` and `qrcode` |
+| `crates/rf-app/src/lib.rs` | `mod services;`, and one line at main start: `azkar_island::autostart(cx)` |
 | `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
-| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` (Web Share and Link) |
+| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` (Web Share, Link, System, Azkar) |
 | `crates/rf-app/locales/ar.json` | the Arabic texts of the Services page, appended as id → text |
 
 `ar.json` is the one locale file edited. The ids are the FNV-1a 32 of the English
