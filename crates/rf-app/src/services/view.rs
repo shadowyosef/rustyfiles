@@ -21,8 +21,8 @@ use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
 use super::{
-    azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms, system_page,
-    system_runtime,
+    azkar_island, azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms,
+    system_page, system_runtime,
 };
 
 pub struct ServicesView {
@@ -120,7 +120,8 @@ impl ServicesView {
                         changed = true;
                     }
                 }
-                if v.service == "azkar" {
+                // (with the reminder island running it shows the due ones: this notice would mark them fired first and take them from it)
+                if v.service == "azkar" && !azkar_island::started(cx) {
                     let now = azkar_runtime::now_minutes();
                     for (target, name) in v.azkar.due(now) {
                         v.azkar.mark_fired(&target, now);

@@ -643,6 +643,8 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     organizer::init(cx);
     // Ferry (off until the user turns it on): only the main process listens
     ferry::init(cx);
+    // the Azkar reminder island and its toast (their own always-on-top window, off the Dock)
+    crate::services::azkar_island::autostart(cx);
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
 }
 

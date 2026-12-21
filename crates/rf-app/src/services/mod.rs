@@ -14,6 +14,7 @@
 //! `azkar_forms` is its settings dialog.
 
 pub mod azkar_forms;
+pub mod azkar_island;
 pub mod azkar_page;
 pub mod azkar_runtime;
 pub mod forms;

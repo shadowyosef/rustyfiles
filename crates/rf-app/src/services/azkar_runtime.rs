@@ -79,6 +79,11 @@ impl AzkarRuntime {
         save_soon(inner.store.clone());
     }
 
+    /// The reminder display's settings (a copy: the island reads them without the store).
+    pub fn settings(&self) -> Settings {
+        self.lock().store.settings.clone()
+    }
+
     /// Keeps the reminder window's settings.
     pub fn save_settings(&self, settings: Settings) {
         let mut inner = self.lock();

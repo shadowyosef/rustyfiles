@@ -395,6 +395,7 @@ impl ServicesView {
             let Some(form) = slot.borrow().clone() else { return Ok(()) };
             let settings = form.read(cx).values();
             runtime.save_settings(settings);
+            super::azkar_island::apply(cx);
             let _ = me.update(cx, |v, cx| {
                 v.azkar_store = v.azkar.store();
                 v.notice = Some(t!("Settings saved").to_string());
