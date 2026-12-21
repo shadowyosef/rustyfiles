@@ -945,8 +945,15 @@ impl ServicesView {
     fn load_remote_info(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.remote.as_ref().map(|s| s.client.clone()) else { return };
         cx.spawn(async move |this, cx| {
-            let info = cx.background_executor().spawn(async move { client.info() }).await;
+            let (client, info) = cx.background_executor().spawn(async move {
+                let mut client = client;
+                let info = client.probe();
+                (client, info)
+            }).await;
             let _ = this.update(cx, |v, cx| {
+                if let Some(s) = &mut v.remote {
+                    s.client = client;
+                }
                 let device = v.remote.as_ref().map(|s| s.device.name.clone()).unwrap_or_default();
                 let cached = v.share_sessions.get(&device).cloned();
                 match info {

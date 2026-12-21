@@ -4,6 +4,7 @@
 //! The server is `share-core` (the same one this app runs), so the endpoints
 //! are its own: `/api/info`, `/api/login`, `/api/roots`, `/api/list` and `/raw`.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -65,6 +66,8 @@ pub struct ShareClient {
     agent: ureq::Agent,
     base: String,
     cookie: Option<String>,
+    /// A plain HTTP file server (X-Plore and the like), not a share-core one.
+    generic: bool,
 }
 
 impl ShareClient {
@@ -75,7 +78,36 @@ impl ShareClient {
             .http_status_as_error(false)
             .build()
             .into();
-        Self { agent, base: base.trim_end_matches('/').to_string(), cookie: None }
+        Self { agent, base: base.trim_end_matches('/').to_string(), cookie: None, generic: false }
+    }
+
+    /// Whether this is a plain HTTP file server (a page of links) rather than a
+    /// share-core one (the app's own).
+    pub fn is_generic(&self) -> bool {
+        self.generic
+    }
+
+    /// What the device is: the share-core answer, or (when it has none) a plain
+    /// HTTP page of links, read as one root.
+    pub fn probe(&mut self) -> Result<Info, String> {
+        let first = self.info();
+        if first.is_ok() {
+            return first;
+        }
+        match self.read_text("") {
+            Ok(html) if html.contains("href") => {
+                self.generic = true;
+                Ok(Info { name: self.base.clone(), open: true, password: false })
+            }
+            _ => first,
+        }
+    }
+
+    fn read_text(&self, path: &str) -> Result<String, String> {
+        let mut body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
+        let mut text = String::new();
+        body.into_reader().read_to_string(&mut text).map_err(|e| e.to_string())?;
+        Ok(text)
     }
 
     pub fn base(&self) -> &str {
@@ -123,16 +155,35 @@ impl ShareClient {
     }
 
     pub fn roots(&self) -> Result<Vec<Root>, String> {
+        if self.generic {
+            return Ok(vec![Root { id: "http".into(), label: self.base.clone() }]);
+        }
         Ok(self.get_json::<RootsReply>("/api/roots")?.roots)
     }
 
     /// One folder on the device: `root` is a root's id, `path` is relative to it.
     pub fn list(&self, root: &str, path: &str) -> Result<Vec<Entry>, String> {
+        if self.generic {
+            return Ok(parse_links(&self.read_text(path)?, path));
+        }
         Ok(self.get_json::<Listing>(&format!("/api/list?root={}&path={}", encode(root), encode(path)))?.entries)
     }
 
     /// Downloads one file into `dest_dir` (under `name`) and returns where it was written.
     pub fn download(&self, root: &str, path: &str, dest_dir: &Path, name: &str) -> Result<PathBuf, String> {
+        if self.generic {
+            let mut body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
+            std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+            let name = safe_name(name);
+            let part = dest_dir.join(format!(".{name}.part"));
+            let full = dest_dir.join(&name);
+            {
+                let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+                std::io::copy(&mut body.into_reader(), &mut file).map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&part, &full).map_err(|e| e.to_string())?;
+            return Ok(full);
+        }
         let body = self.request(&format!("/raw?root={}&path={}", encode(root), encode(path)))?;
         std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
         let name = safe_name(name);
@@ -228,6 +279,97 @@ fn encode(text: &str) -> String {
     utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }
 
+/// One path joined with a link of a plain listing (`../` goes up, a leading
+/// `/` starts at the server's root).
+pub fn join_path(base: &str, href: &str) -> String {
+    let href = href.trim_start_matches("./");
+    let mut parts: Vec<&str> = if href.starts_with('/') { Vec::new() } else { base.split('/').filter(|p| !p.is_empty()).collect() };
+    for part in href.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// The rows of a plain HTTP listing (the `<a href>` links of the page), relative
+/// to `base`. A link ending in `/` is a folder; the rest are files.
+pub fn parse_links(html: &str, base: &str) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("href=") {
+        rest = &rest[at + 5..];
+        let Some(quote) = rest.chars().next() else { break };
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        rest = &rest[1..];
+        let Some(end) = rest.find(quote) else { break };
+        let href = &rest[..end];
+        rest = &rest[end + 1..];
+        let href = href.split(['?', '#']).next().unwrap_or("");
+        if href.is_empty() || href == "../" || href == "/" || href.contains("://") || href.starts_with("mailto:") || href.starts_with("javascript:") {
+            continue;
+        }
+        let dir = href.ends_with('/');
+        let path = join_path(base, href);
+        if path.is_empty() || out.iter().any(|e| e.path == path) {
+            continue;
+        }
+        let text = rest.find('>').and_then(|j| rest[j + 1..].find("</a>").map(|k| &rest[j + 1..j + 1 + k])).map(plain).unwrap_or_default();
+        let name = if text.trim().is_empty() { percent_decode(path.rsplit('/').next().unwrap_or(&path)) } else { text.trim().to_string() };
+        if name.is_empty() || name == ".." {
+            continue;
+        }
+        out.push(Entry { name, path, kind: if dir { "dir".into() } else { "file".into() }, size: 0, modified: 0 });
+    }
+    out.sort_by(|a, b| (b.kind == "dir").cmp(&(a.kind == "dir")).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+/// The text of an anchor: its tags out and its entities back.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in text.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            c if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .trim()
+        .to_string()
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() && text.is_char_boundary(i + 1) && text.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// An address typed by the user (`192.168.1.100:8080`, `http://host:8080/`)
 /// as a device row. A missing port is 8080; a missing scheme is HTTP.
 pub fn parse_address(text: &str) -> Result<share_core::discovery::DiscoveredServer, String> {
@@ -277,6 +419,25 @@ mod tests {
         assert!(parse_address("").is_err());
         assert!(parse_address("host:notaport").is_err());
         assert!(parse_address("a/b:1").is_err());
+    }
+
+    #[test]
+    fn a_plain_listing_becomes_rows() {
+        let html = r#"<html><a href="../">Parent</a><a href="DCIM/">DCIM</a><a href="photo%201.jpg">photo 1.jpg</a><a href="?sort=name">x</a></html>"#;
+        let rows = parse_links(html, "");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "DCIM");
+        assert_eq!(rows[0].kind, "dir");
+        assert_eq!(rows[1].path, "photo%201.jpg");
+        assert_eq!(rows[1].name, "photo 1.jpg");
+    }
+
+    #[test]
+    fn paths_join_and_go_up() {
+        assert_eq!(join_path("", "a/"), "a");
+        assert_eq!(join_path("a", "b.txt"), "a/b.txt");
+        assert_eq!(join_path("a/b", "../c"), "a/c");
+        assert_eq!(join_path("a", "/x/y"), "x/y");
     }
 
     #[test]
