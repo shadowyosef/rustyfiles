@@ -112,7 +112,16 @@ impl Render for SystemWidget {
                 "cpu" => format!("CPU {:.0}%", s.cpu),
                 "ram" => format!("RAM {:.0}%", s.ram_percent()),
                 "disk" => format!("Disk {:.0}%", s.disk_percent()),
-                "net" => format!("↓{} ↑{}", s.down_text(), s.up_text()),
+                "net" => {
+                    let usage = system_runtime::runtime().usage();
+                    format!(
+                        "↓{} ↑{} · Σ↓{} Σ↑{}",
+                        s.down_text(),
+                        s.up_text(),
+                        rf_core::format::size(usage.down),
+                        rf_core::format::size(usage.up)
+                    )
+                }
                 "temp" => match s.temperature {
                     Some(temp) => format!("{temp:.0}°C"),
                     None => continue,
