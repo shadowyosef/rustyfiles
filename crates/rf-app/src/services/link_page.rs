@@ -164,6 +164,17 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    body = body.child(card(
+        L::Monitor,
+        t!("Media").to_string(),
+        h_flex()
+            .gap_2()
+            .child(widgets::button("link-media-prev", t!("Previous"), false, p).on_click(cx.listener(|v, _, _, cx| v.send_media("prev", cx))))
+            .child(widgets::button("link-media-play", t!("Play / Pause"), false, p).on_click(cx.listener(|v, _, _, cx| v.send_media("playpause", cx))))
+            .child(widgets::button("link-media-next", t!("Next"), false, p).on_click(cx.listener(|v, _, _, cx| v.send_media("next", cx))))
+            .into_any_element(),
+        p,
+    ));
     let trusted = view.link.trusted();
     let mut list = v_flex().gap_1();
     if trusted.is_empty() {

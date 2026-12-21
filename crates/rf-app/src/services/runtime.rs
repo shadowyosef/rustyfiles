@@ -49,11 +49,31 @@ pub struct Prefs {
     pub show_hidden: bool,
     /// Serve HTTPS with the self-signed certificate share-core makes (the browser warns once).
     pub https: bool,
+    /// The share ends by itself after this many minutes (0: never).
+    pub expires_minutes: u32,
+    /// Bytes per second for every stream (0: no limit).
+    pub bandwidth_kbps: u32,
+    /// The largest upload in MB (0: share-core's default).
+    pub max_upload_mb: u32,
+    pub thumbnails: bool,
+    pub search: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, roots: Vec::new(), password: String::new(), read_only: true, show_hidden: false, https: false }
+        Self {
+            port: DEFAULT_PORT,
+            roots: Vec::new(),
+            password: String::new(),
+            read_only: true,
+            show_hidden: false,
+            https: false,
+            expires_minutes: 0,
+            bandwidth_kbps: 0,
+            max_upload_mb: 0,
+            thumbnails: true,
+            search: true,
+        }
     }
 }
 
@@ -128,6 +148,13 @@ impl Prefs {
         config.permissions = self.permissions();
         config.show_hidden = self.show_hidden;
         config.https = self.https;
+        config.expires_at = (self.expires_minutes > 0).then(|| chrono::Utc::now() + chrono::Duration::minutes(self.expires_minutes as i64));
+        config.bandwidth_limit = self.bandwidth_kbps as u64 * 1024;
+        if self.max_upload_mb > 0 {
+            config.max_upload_bytes = self.max_upload_mb as u64 * 1024 * 1024;
+        }
+        config.thumbnails = self.thumbnails;
+        config.search = self.search;
         config.cache_dir = data_dir.join("web-share-cache");
         config
     }
@@ -272,7 +299,17 @@ mod tests {
     #[test]
     fn prefs_round_trip_through_the_file() {
         let dir = temp_dir("roundtrip");
-        let p = Prefs { port: 51234, roots: vec![PathBuf::from(r"D:\Media")], password: "pw".into(), read_only: false, show_hidden: true, https: true };
+        let p = Prefs {
+            port: 51234,
+            roots: vec![PathBuf::from(r"D:\Media")],
+            password: "pw".into(),
+            read_only: false,
+            show_hidden: true,
+            https: true,
+            expires_minutes: 5,
+            bandwidth_kbps: 100,
+            ..Prefs::default()
+        };
         p.save(&dir).unwrap();
         assert_eq!(Prefs::load(&dir), p);
         let _ = std::fs::remove_dir_all(&dir);

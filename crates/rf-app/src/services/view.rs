@@ -462,6 +462,13 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// A media key ("prev", "playpause", "next") on every connected device.
+    pub(super) fn send_media(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        let n = self.link.send_media(action);
+        self.notice = Some(format!("{} ({n})", t!("Media key sent")));
+        cx.notify();
+    }
+
     /// Puts the last screen or camera frame away.
     pub(super) fn clear_frame(&mut self, cx: &mut Context<Self>) {
         self.last_frame = None;

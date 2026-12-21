@@ -192,6 +192,11 @@ impl LinkRuntime {
         self.channels().broadcast(&notch_link_proto::Message::Clipboard { text: text.to_string(), sensitive: false })
     }
 
+    /// A media key on every connected device ("prev", "playpause", "next", as Shadow Notch sends them).
+    pub fn send_media(&self, action: &str) -> usize {
+        self.channels().broadcast(&notch_link_proto::Message::MediaCommand { action: action.to_string() })
+    }
+
     /// Sends one file to every connected device (blocking: run it in the background).
     pub fn send_file(&self, path: &std::path::Path) -> Result<usize, String> {
         self.channels().send_file(path)

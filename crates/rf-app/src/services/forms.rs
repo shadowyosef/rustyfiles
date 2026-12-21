@@ -25,6 +25,11 @@ pub struct SettingsForm {
     read_only: bool,
     show_hidden: bool,
     https: bool,
+    expires: Entity<InputState>,
+    bandwidth: Entity<InputState>,
+    max_upload: Entity<InputState>,
+    thumbnails: bool,
+    search: bool,
     _pick: Option<Task<()>>,
 }
 
@@ -44,16 +49,21 @@ impl SettingsForm {
             read_only: prefs.read_only,
             show_hidden: prefs.show_hidden,
             https: prefs.https,
+            expires: input(prefs.expires_minutes.to_string(), "0".into(), false, cx),
+            bandwidth: input(prefs.bandwidth_kbps.to_string(), "0".into(), false, cx),
+            max_upload: input(prefs.max_upload_mb.to_string(), "0".into(), false, cx),
+            thumbnails: prefs.thumbnails,
+            search: prefs.search,
             _pick: None,
         }
     }
 
     pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        [&self.port, &self.password].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        [&self.port, &self.password, &self.expires, &self.bandwidth, &self.max_upload].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn enter(&mut self, first: bool, window: &mut Window, cx: &mut App) {
-        let target = if first { &self.port } else { &self.password };
+        let target = if first { &self.port } else { &self.max_upload };
         let handle = target.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }
@@ -64,6 +74,13 @@ impl SettingsForm {
         if port == 0 {
             return Err(t!("The port must be a number between 1 and 65535").to_string());
         }
+        let number = |input: &Entity<InputState>, what: &str| -> Result<u32, String> {
+            let text = input.read(cx).value().trim().to_string();
+            if text.is_empty() {
+                return Ok(0);
+            }
+            text.parse().map_err(|_| format!("{what}: {}", t!("a number is needed")))
+        };
         Ok(Prefs {
             port,
             roots: self.roots.clone(),
@@ -71,6 +88,11 @@ impl SettingsForm {
             read_only: self.read_only,
             show_hidden: self.show_hidden,
             https: self.https,
+            expires_minutes: number(&self.expires, t!("Expires after"))?,
+            bandwidth_kbps: number(&self.bandwidth, t!("Bandwidth limit"))?,
+            max_upload_mb: number(&self.max_upload, t!("Largest upload"))?,
+            thumbnails: self.thumbnails,
+            search: self.search,
         })
     }
 
@@ -118,6 +140,8 @@ impl Render for SettingsForm {
         let read_only = self.read_only;
         let show_hidden = self.show_hidden;
         let https = self.https;
+        let thumbnails = self.thumbnails;
+        let search = self.search;
         v_flex()
             .gap_3()
             .child(field(
@@ -155,6 +179,21 @@ impl Render for SettingsForm {
             .child(
                 check_row("form-https", https, t!("HTTPS (the browser warns once about the certificate)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
                     this.https = !this.https;
+                    cx.notify();
+                })),
+            )
+            .child(field(t!("Expires after (minutes, 0 = never)"), prompt::text_box(&self.expires, false, None, border(focused(&self.expires, cx)), &p), &p))
+            .child(field(t!("Bandwidth limit (KB/s, 0 = none)"), prompt::text_box(&self.bandwidth, false, None, border(focused(&self.bandwidth, cx)), &p), &p))
+            .child(field(t!("Largest upload (MB, 0 = default)"), prompt::text_box(&self.max_upload, false, None, border(focused(&self.max_upload, cx)), &p), &p))
+            .child(
+                check_row("form-thumbs", thumbnails, t!("Thumbnails").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.thumbnails = !this.thumbnails;
+                    cx.notify();
+                })),
+            )
+            .child(
+                check_row("form-search", search, t!("Search").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.search = !this.search;
                     cx.notify();
                 })),
             )
