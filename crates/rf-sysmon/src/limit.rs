@@ -14,6 +14,7 @@ pub fn policy_name(exe: &Path) -> String {
     let hash = text.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     let stem: String = exe.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "program".into());
     let stem: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(24).collect();
+    let stem = stem.to_lowercase();
     format!("rustyfiles-limit-{stem}-{hash:08x}")
 }
 
