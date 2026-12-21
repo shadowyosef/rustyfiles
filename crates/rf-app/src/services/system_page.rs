@@ -97,6 +97,47 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             )
             .child(div().text_xs().text_color(p.text_secondary).child(t!("Windows QoS throttles what a program sends. An administrator is asked for it."))),
     );
+    let apps = view.system_apps.clone();
+    let mut app_rows = v_flex().gap_1();
+    if view.apps_scanning {
+        app_rows = app_rows.child(div().text_xs().text_color(p.text_secondary).child(t!("Scanning...")));
+    } else if apps.is_empty() {
+        app_rows = app_rows.child(widgets::empty_state(t!("Press Scan to list the programs with open connections."), p));
+    }
+    for (i, app) in apps.iter().take(15).enumerate() {
+        app_rows = app_rows.child(
+            h_flex()
+                .id(("sys-app", i))
+                .h(px(26.))
+                .gap_2()
+                .items_center()
+                .px_2()
+                .rounded(theme::RADIUS_SM)
+                .hover(|s| s.bg(p.hover))
+                .child(div().flex_1().min_w_0().text_sm().truncate().child(app.name.clone()))
+                .child(div().text_xs().text_color(p.text_secondary).child(format!("TCP {} · UDP {}", app.tcp, app.udp))),
+        );
+    }
+    col = col.child(
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(p.border)
+            .bg(p.tile_bg)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(L::Wifi).size(px(14.)).text_color(p.accent))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Programs on the network")))
+                    .child(div().flex_1())
+                    .child(widgets::button("sys-apps-scan", t!("Scan"), false, p).on_click(cx.listener(|v, _, _, cx| v.scan_apps(cx)))),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("Connections only, not traffic: bytes per program need administrator rights.")))
+            .child(app_rows),
+    );
     col.into_any_element()
 }
 

@@ -58,6 +58,9 @@ pub struct ServicesView {
     /// The System service: its runtime and the reading the page draws.
     pub(super) system: system_runtime::SystemRuntime,
     pub(super) system_snap: rf_sysmon::Snapshot,
+    /// What the last "programs on the network" scan found.
+    pub(super) system_apps: Vec<rf_sysmon::apps::AppConn>,
+    pub(super) apps_scanning: bool,
     _watch: Task<()>,
 }
 
@@ -157,6 +160,8 @@ impl ServicesView {
             syncing: None,
             system: system_runtime::runtime().clone(),
             system_snap: system_runtime::runtime().snapshot(),
+            system_apps: Vec::new(),
+            apps_scanning: false,
             _watch: watch,
         };
         view.ensure_qr();
@@ -821,6 +826,24 @@ impl ServicesView {
     pub(super) fn reset_system_usage(&mut self, cx: &mut Context<Self>) {
         self.system.reset_usage();
         self.notice = Some(t!("Quota reset").to_string());
+        cx.notify();
+    }
+
+    /// Lists the programs with open connections (off the UI thread).
+    pub(super) fn scan_apps(&mut self, cx: &mut Context<Self>) {
+        if self.apps_scanning {
+            return;
+        }
+        self.apps_scanning = true;
+        cx.spawn(async move |this, cx| {
+            let apps = cx.background_executor().spawn(async { rf_sysmon::apps::connections() }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.system_apps = apps;
+                v.apps_scanning = false;
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
