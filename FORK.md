@@ -32,6 +32,7 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   remote_page.rs             that device's folders drawn inside the app
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
   link_channels.rs           connected devices: clipboard, files in and out, notices
+  input.rs                   the pointer / keyboard a linked device sends (off by default)
   forms.rs                   the settings dialog (prompt::show_form body)
   qr.rs                      the QR code of an address or a pairing text
   widgets.rs                 the page's small pieces
@@ -68,8 +69,21 @@ expected: the other 48 languages fall back to English.
   when the whole suite runs in parallel (it passes alone): it is the vendored
   test, not changed here.
 - Link carries pairing, clipboard, files, screen / camera frames, media keys,
-  calls and SMS. Module sync is shown as a notice only; input control and the
-  relay are not wired in the app.
+  calls and SMS, and remote input (a switch on the Link page, off by default:
+  a connected device that can move the pointer can do anything the user can).
+  Module sync is shown as a notice only; the relay is not wired in the app.
+
+## What is not there yet
+
+- Folder sync over Link: a sync engine of its own (direction, conflicts,
+  deletions, exclusions, a state file), not a channel of an afternoon.
+- The relay: `notch-relay` is in the workspace and `notch_link::transport`
+  speaks it, but both sides need to know the relay's address; the app has no
+  relay setting yet.
+- Opening an HTTPS share inside the app: the self-signed certificate is not
+  trusted by the HTTP client. Use the browser, or map a drive.
+- Mapping a drive over HTTPS: Windows WebDAV and the self-signed certificate.
+- Trying the pairing against a real phone: no device is reachable from here.
 
 ## Updating from upstream
 
