@@ -20,7 +20,7 @@ use crate::theme::Palette;
 use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
-use super::{forms, header, link_page, link_runtime, remote_page, share_page};
+use super::{forms, header, link_page, link_runtime, mount, remote_page, share_page};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -267,6 +267,69 @@ impl ServicesView {
     /// The address of the running server (for the devices card's button).
     pub(super) fn running_address(&self) -> Option<String> {
         self.runtime.url()
+    }
+
+    /// Asks for a device's address and opens it (the "Add device" button).
+    pub(super) fn add_device_by_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Connect to a device"),
+            Some(t!("The address the other device shows (for example 192.168.1.100:8080).").to_string()),
+            Some((String::new(), "192.168.1.100:8080".to_string())),
+            vec![
+                Button::new(t!("Connect"), Kind::Primary, move |text, _, cx| {
+                    let device = super::share_client::parse_address(&text.unwrap_or_default())?;
+                    let _ = me.update(cx, |v, cx| v.open_device(device, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Maps the running server as a Windows drive over WebDAV (every file
+    /// operation then works on it), off the UI thread.
+    pub(super) fn mount_drive(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.runtime.url() else { return };
+        let password = (!self.prefs.password.is_empty()).then(|| self.prefs.password.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { mount::mount(&url, password.as_deref().map(|_| "rustyfiles"), password.as_deref()) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(drive) => {
+                        v.notice = Some(format!("{} {drive}", t!("Mounted as")));
+                        v.error = None;
+                        crate::workspace::refresh_places_everywhere(cx);
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Removes the mapped drive.
+    pub(super) fn unmount_drive(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { mount::unmount() }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(()) => {
+                        v.notice = Some(t!("Drive unmounted").to_string());
+                        v.error = None;
+                        crate::workspace::refresh_places_everywhere(cx);
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The QR code of Link's pairing text (made again when the code changes).
@@ -517,6 +580,116 @@ impl ServicesView {
         self.remote = None;
         cx.notify();
     }
+
+    /// A change asked from the remote page (made on the other device).
+    fn run_remote_op(&mut self, op: RemoteOp, cx: &mut Context<Self>) {
+        let Some((client, root)) = self.remote.as_ref().map(|s| (s.client.clone(), s.root.clone())) else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                match op {
+                    RemoteOp::Mkdir(path) => client.mkdir(&root, &path),
+                    RemoteOp::Delete(path) => client.delete(&root, &path),
+                    RemoteOp::Rename { from, to } => client.rename(&root, &from, &to),
+                }
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(()) => {
+                        v.notice = Some(t!("Done").to_string());
+                        v.remote_refresh_current(cx);
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remote_refresh_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.remote {
+            let (root, path) = (s.root.clone(), s.path.clone());
+            self.remote_refresh(root, path, cx);
+        }
+    }
+
+    /// "New folder" on the open device: the name in a small dialog.
+    pub(super) fn remote_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(base) = self.remote.as_ref().map(|s| s.path.clone()) else { return };
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("New folder"),
+            Some(t!("Its name, in the folder open on the device.").to_string()),
+            Some((String::new(), t!("Folder name").to_string())),
+            vec![
+                Button::new(t!("Create"), Kind::Primary, move |text, _, cx| {
+                    let name = text.unwrap_or_default().trim().to_string();
+                    if name.is_empty() {
+                        return Err(t!("A name is needed").to_string());
+                    }
+                    let path = if base.is_empty() { name } else { format!("{base}/{name}") };
+                    let _ = me.update(cx, |v, cx| v.run_remote_op(RemoteOp::Mkdir(path), cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Deletes one item on the open device, after a confirmation.
+    pub(super) fn remote_delete(&mut self, path: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            format!("{}: {name}", t!("Delete")),
+            Some(t!("It is removed from the other device, not to its Recycle Bin.").to_string()),
+            None,
+            vec![
+                Button::new(t!("Delete"), Kind::Danger, move |_, _, cx| {
+                    let path = path.clone();
+                    let _ = me.update(cx, |v, cx| v.run_remote_op(RemoteOp::Delete(path), cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Renames one item on the open device.
+    pub(super) fn remote_rename(&mut self, path: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            format!("{}: {name}", t!("Rename")),
+            None,
+            Some((name.clone(), t!("New name").to_string())),
+            vec![
+                Button::new(t!("Rename"), Kind::Primary, move |text, _, cx| {
+                    let to = text.unwrap_or_default().trim().to_string();
+                    if to.is_empty() || to == name {
+                        return Ok(());
+                    }
+                    let parent = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+                    let new_path = if parent.is_empty() { to } else { format!("{parent}/{to}") };
+                    let from = path.clone();
+                    let _ = me.update(cx, |v, cx| v.run_remote_op(RemoteOp::Rename { from, to: new_path }, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+}
+
+/// The changes the remote page asks for.
+enum RemoteOp {
+    Mkdir(String),
+    Delete(String),
+    Rename { from: String, to: String },
 }
 
 impl Render for ServicesView {

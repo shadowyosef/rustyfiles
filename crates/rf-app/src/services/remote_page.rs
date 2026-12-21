@@ -55,8 +55,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .children(signed_in.then(|| widgets::button("svc-remote-logout", t!("Sign out"), false, p).on_click(cx.listener(|v, _, _, cx| v.remote_sign_out(cx))))),
     );
 
-    if let Some(error) = error.clone() {
-        col = col.child(
+    if let Some(error) = error.clone() {        col = col.child(
             h_flex()
                 .gap_2()
                 .items_center()
@@ -78,6 +77,16 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                 .py_2()
                 .child(div().text_xs().text_color(p.text_secondary).child(t!("This device asks for its password.")))
                 .child(widgets::button("svc-remote-signin", t!("Sign in"), true, p).on_click(cx.listener(|v, _, window, cx| v.ask_share_password(window, cx)))),
+        );
+    }
+    if signed_in {
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px_1()
+                .pb_2()
+                .child(widgets::button("svc-remote-newdir", t!("New folder"), false, p).on_click(cx.listener(|v, _, window, cx| v.remote_new_folder(window, cx)))),
         );
     }
     // the device's roots as chips
@@ -102,10 +111,20 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     for (i, entry) in entries.into_iter().enumerate() {
         let dir = entry.is_dir();
         let (remote_path, name) = (entry.path.clone(), entry.name.clone());
-        let end = (!dir)
-            .then(|| div().text_xs().text_color(p.text_secondary).child(rf_core::format::size(entry.size)).into_any_element());
+        let size = (!dir).then(|| div().text_xs().text_color(p.text_secondary).child(rf_core::format::size(entry.size)));
+        let (del_path, del_name) = (remote_path.clone(), name.clone());
+        let (ren_path, ren_name) = (remote_path.clone(), name.clone());
+        let delete = widgets::icon_button(("svc-remote-del", i), L::X, "Delete", p).on_click(cx.listener(move |v, _, window, cx| {
+            cx.stop_propagation();
+            v.remote_delete(del_path.clone(), del_name.clone(), window, cx);
+        }));
+        let rename = widgets::icon_button(("svc-remote-ren", i), L::Pencil, "Rename", p).on_click(cx.listener(move |v, _, window, cx| {
+            cx.stop_propagation();
+            v.remote_rename(ren_path.clone(), ren_name.clone(), window, cx);
+        }));
+        let end = h_flex().gap_2().items_center().children(size).child(rename).child(delete).into_any_element();
         col = col.child(
-            widgets::list_row(("svc-remote-row", i), if dir { L::Folder } else { L::File }, name.clone(), None, end, p).on_click(
+            widgets::list_row(("svc-remote-row", i), if dir { L::Folder } else { L::File }, name.clone(), None, Some(end), p).on_click(
                 cx.listener(move |v, _, _, cx| {
                     if dir {
                         let root = v.remote_root();

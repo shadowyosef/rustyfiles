@@ -47,11 +47,13 @@ pub struct Prefs {
     pub password: String,
     pub read_only: bool,
     pub show_hidden: bool,
+    /// Serve HTTPS with the self-signed certificate share-core makes (the browser warns once).
+    pub https: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, roots: Vec::new(), password: String::new(), read_only: true, show_hidden: false }
+        Self { port: DEFAULT_PORT, roots: Vec::new(), password: String::new(), read_only: true, show_hidden: false, https: false }
     }
 }
 
@@ -125,6 +127,7 @@ impl Prefs {
         config.access = self.access();
         config.permissions = self.permissions();
         config.show_hidden = self.show_hidden;
+        config.https = self.https;
         config.cache_dir = data_dir.join("web-share-cache");
         config
     }
@@ -269,7 +272,7 @@ mod tests {
     #[test]
     fn prefs_round_trip_through_the_file() {
         let dir = temp_dir("roundtrip");
-        let p = Prefs { port: 51234, roots: vec![PathBuf::from(r"D:\Media")], password: "pw".into(), read_only: false, show_hidden: true };
+        let p = Prefs { port: 51234, roots: vec![PathBuf::from(r"D:\Media")], password: "pw".into(), read_only: false, show_hidden: true, https: true };
         p.save(&dir).unwrap();
         assert_eq!(Prefs::load(&dir), p);
         let _ = std::fs::remove_dir_all(&dir);

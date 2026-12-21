@@ -13,6 +13,7 @@ pub mod forms;
 pub mod header;
 pub mod link_page;
 pub mod link_runtime;
+pub mod mount;
 pub mod qr;
 pub mod remote_page;
 pub mod runtime;

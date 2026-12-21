@@ -24,6 +24,7 @@ pub struct SettingsForm {
     password: Entity<InputState>,
     read_only: bool,
     show_hidden: bool,
+    https: bool,
     _pick: Option<Task<()>>,
 }
 
@@ -42,6 +43,7 @@ impl SettingsForm {
             password: input(prefs.password.clone(), t!("Leave empty for an open share").to_string(), true, cx),
             read_only: prefs.read_only,
             show_hidden: prefs.show_hidden,
+            https: prefs.https,
             _pick: None,
         }
     }
@@ -68,6 +70,7 @@ impl SettingsForm {
             password: self.password.read(cx).value().to_string(),
             read_only: self.read_only,
             show_hidden: self.show_hidden,
+            https: self.https,
         })
     }
 
@@ -114,6 +117,7 @@ impl Render for SettingsForm {
         }
         let read_only = self.read_only;
         let show_hidden = self.show_hidden;
+        let https = self.https;
         v_flex()
             .gap_3()
             .child(field(
@@ -145,6 +149,12 @@ impl Render for SettingsForm {
             .child(
                 check_row("form-hidden", show_hidden, t!("Show hidden files").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
                     this.show_hidden = !this.show_hidden;
+                    cx.notify();
+                })),
+            )
+            .child(
+                check_row("form-https", https, t!("HTTPS (the browser warns once about the certificate)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.https = !this.https;
                     cx.notify();
                 })),
             )

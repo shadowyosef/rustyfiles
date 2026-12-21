@@ -143,6 +143,36 @@ impl ShareClient {
         Ok(full)
     }
 
+    /// Makes a folder on the device.
+    pub fn mkdir(&self, root: &str, path: &str) -> Result<(), String> {
+        self.post_json(&format!("/api/mkdir?root={}", encode(root)), &serde_json::json!({ "path": path }))
+    }
+
+    /// Renames one item on the device.
+    pub fn rename(&self, root: &str, from: &str, to: &str) -> Result<(), String> {
+        self.post_json(&format!("/api/rename?root={}", encode(root)), &serde_json::json!({ "from": from, "to": to, "overwrite": false }))
+    }
+
+    /// Removes one item on the device.
+    pub fn delete(&self, root: &str, path: &str) -> Result<(), String> {
+        self.post_json(&format!("/api/delete?root={}", encode(root)), &serde_json::json!({ "paths": [path] }))
+    }
+
+    fn post_json(&self, uri: &str, body: &serde_json::Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        let mut req = self.agent.post(format!("{}{uri}", self.base)).header("Content-Type", "application/json");
+        if let Some(cookie) = &self.cookie {
+            req = req.header("Cookie", cookie);
+        }
+        let resp = req.send(bytes).map_err(|e| e.to_string())?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(()),
+            401 => Err("the device asks for its password".into()),
+            403 => Err("the device does not allow changes".into()),
+            code => Err(format!("the device answered HTTP {code}")),
+        }
+    }
+
     fn get_json<T: DeserializeOwned>(&self, uri: &str) -> Result<T, String> {
         let body = self.request(uri)?;
         serde_json::from_reader(body.into_reader()).map_err(|e| format!("the device's answer: {e}"))
@@ -175,6 +205,27 @@ fn encode(text: &str) -> String {
     utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }
 
+/// An address typed by the user (`192.168.1.100:8080`, `http://host:8080/`)
+/// as a device row. A missing port is 8080; a missing scheme is HTTP.
+pub fn parse_address(text: &str) -> Result<share_core::discovery::DiscoveredServer, String> {
+    let text = text.trim().trim_end_matches('/');
+    let text = text.strip_prefix("http://").or_else(|| text.strip_prefix("https://")).unwrap_or(text);
+    if text.is_empty() {
+        return Err("an address like 192.168.1.100:8080".to_string());
+    }
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() => (host, port.parse::<u16>().map_err(|_| "the port is not a number".to_string())?),
+        _ => (text, 8080),
+    };
+    if host.is_empty() || host.contains('/') || host.contains(' ') {
+        return Err("an address like 192.168.1.100:8080".to_string());
+    }
+    if port == 0 {
+        return Err("the port is not a number".to_string());
+    }
+    Ok(share_core::discovery::DiscoveredServer { name: host.to_string(), host: host.to_string(), port })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +242,18 @@ mod tests {
         assert_eq!(safe_name("a/b.txt"), "a_b.txt");
         assert_eq!(safe_name(".."), "file");
         assert_eq!(safe_name("photo.jpg"), "photo.jpg");
+    }
+
+    #[test]
+    fn a_typed_address_reads_as_host_and_port() {
+        let d = parse_address("192.168.1.100:8080").unwrap();
+        assert_eq!((d.host.as_str(), d.port), ("192.168.1.100", 8080));
+        let d = parse_address(" http://phone:1000/ ").unwrap();
+        assert_eq!((d.host.as_str(), d.port), ("phone", 1000));
+        assert_eq!(parse_address("pc").unwrap().port, 8080, "no port: the default");
+        assert!(parse_address("").is_err());
+        assert!(parse_address("host:notaport").is_err());
+        assert!(parse_address("a/b:1").is_err());
     }
 
     #[test]

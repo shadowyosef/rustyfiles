@@ -10,7 +10,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 use super::view::ServicesView;
-use super::widgets;
+use super::{mount, widgets};
 
 pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
     v_flex()
@@ -69,14 +69,42 @@ fn address_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
                     .child(div().text_sm().child(url.clone().unwrap_or_default()))
                     .child(div().text_xs().text_color(p.text_secondary).child(format!("{access} · {mode}")))
                     .child(
-                        h_flex().gap_2().child(
-                            widgets::button("svc-address-open", t!("Open in browser"), false, p)
-                                .on_click(cx.listener(|v, _, _, _| {
-                                    if let Some(url) = v.runtime.url() {
-                                        super::header::open_url(&url);
-                                    }
-                                })),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                widgets::button("svc-address-open", t!("Open in browser"), false, p)
+                                    .on_click(cx.listener(|v, _, _, _| {
+                                        if let Some(url) = v.runtime.url() {
+                                            super::header::open_url(&url);
+                                        }
+                                    })),
+                            )
+                            .child({
+                                let mounted = mount::current();
+                                widgets::button(
+                                    "svc-mount",
+                                    if mounted.drive.is_some() { t!("Unmount drive") } else { t!("Mount as drive") },
+                                    false,
+                                    p,
+                                )
+                                .on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        if mount::current().drive.is_some() {
+                                            v.unmount_drive(cx);
+                                        } else {
+                                            v.mount_drive(cx);
+                                        }
+                                    }),
+                                )
+                            })
+                            .children(mount::current().drive.map(|d| div().text_xs().text_color(p.text_secondary).child(d))),
+                    )
+                    .children(
+                        mount::current()
+                            .drive
+                            .and_then(|_| mount::size_limit_note())
+                            .map(|note| div().text_xs().text_color(p.text_tertiary).child(note)),
                     ),
             )
             .into_any_element()
@@ -161,6 +189,7 @@ fn devices_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
     let end = h_flex()
         .gap_2()
         .child(div().text_xs().text_color(p.text_tertiary).child(format!("({count})")))
+        .child(widgets::button("svc-device-add", t!("Add device"), false, p).on_click(cx.listener(|v, _, window, cx| v.add_device_by_address(window, cx))))
         .children(view.running_address().map(|a| widgets::button("svc-device-self", t!("Open on your phone"), false, p).on_click(cx.listener(move |_, _, _, _| super::header::open_url(&a)))))
         .into_any_element();
     card("svc-devices", L::Wifi, t!("Available Devices").to_string(), Some(end), list.into_any_element(), p)
