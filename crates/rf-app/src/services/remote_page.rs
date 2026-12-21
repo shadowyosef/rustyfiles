@@ -1,0 +1,158 @@
+//! Browsing another device's Web Share server inside the app: its roots, one
+//! folder at a time, and a file downloaded into Downloads. The sign-in (if the
+//! device asks for one) is asked once and kept for this app run.
+
+use gpui_kit::assets::IconName as L;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use share_core::discovery::DiscoveredServer;
+
+use crate::t;
+use crate::theme::Palette;
+
+use super::share_client::{Entry, Info, Root, ShareClient};
+use super::view::ServicesView;
+use super::widgets;
+
+/// One device being browsed and where in it we are.
+pub struct RemoteShare {
+    pub client: ShareClient,
+    pub device: DiscoveredServer,
+    pub info: Info,
+    pub roots: Vec<Root>,
+    pub root: String,
+    pub path: String,
+    pub entries: Vec<Entry>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let Some(session) = view.remote.as_ref() else { return div().into_any_element() };
+    let device = session.device.clone();
+    let (roots, root, path, entries) = (session.roots.clone(), session.root.clone(), session.path.clone(), session.entries.clone());
+    let (loading, error) = (session.loading, session.error.clone());
+    let signed_in = session.client.signed_in();
+    let password_needed = session.info.password;
+    let base = session.client.base().to_string();
+
+    let mut col = v_flex().id("svc-remote").flex_1().min_h_0().overflow_y_scroll().px_4().pb_6().gap_1();
+    col = col.child(
+        h_flex()
+            .pt_3()
+            .pb_2()
+            .gap_2()
+            .items_center()
+            .child(widgets::button("svc-remote-back", t!("Back"), false, p).on_click(cx.listener(|v, _, _, cx| v.remote_back(cx))))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(if session.info.name.is_empty() { device.name.clone() } else { session.info.name.clone() }))
+                    .child(div().text_xs().text_color(p.text_secondary).truncate().child(base.clone())),
+            )
+            .children(signed_in.then(|| widgets::button("svc-remote-logout", t!("Sign out"), false, p).on_click(cx.listener(|v, _, _, cx| v.remote_sign_out(cx))))),
+    );
+
+    if let Some(error) = error.clone() {
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px_1()
+                .py_2()
+                .child(div().text_xs().text_color(p.danger).child(error))
+                .child(widgets::button("svc-remote-retry", t!("Sign in"), false, p).on_click(cx.listener(|v, _, window, cx| v.ask_share_password(window, cx)))),
+        );
+    }
+    if loading {
+        col = col.child(div().px_1().py_3().text_sm().text_color(p.text_secondary).child(t!("Loading...")));
+    }
+    if password_needed && !signed_in && !loading && error.is_none() {
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px_1()
+                .py_2()
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("This device asks for its password.")))
+                .child(widgets::button("svc-remote-signin", t!("Sign in"), true, p).on_click(cx.listener(|v, _, window, cx| v.ask_share_password(window, cx)))),
+        );
+    }
+    // the device's roots as chips
+    if !roots.is_empty() {
+        let mut chips = h_flex().gap_1().flex_wrap().px_1().pb_2();
+        for (i, r) in roots.iter().enumerate() {
+            let id = r.id.clone();
+            let here = r.id == root;
+            chips = chips.child(
+                widgets::button(("svc-remote-root", i), r.label.clone(), here, p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.remote_go(id.clone(), String::new(), cx))),
+            );
+        }
+        col = col.child(chips);
+    }
+    if !root.is_empty() {
+        col = col.child(breadcrumb(view, &root, &path, p, cx));
+    }
+    if !loading && entries.is_empty() && error.is_none() && !root.is_empty() {
+        col = col.child(widgets::empty_state(t!("This folder is empty."), p));
+    }
+    for (i, entry) in entries.into_iter().enumerate() {
+        let dir = entry.is_dir();
+        let (remote_path, name) = (entry.path.clone(), entry.name.clone());
+        let end = (!dir)
+            .then(|| div().text_xs().text_color(p.text_secondary).child(rf_core::format::size(entry.size)).into_any_element());
+        col = col.child(
+            widgets::list_row(("svc-remote-row", i), if dir { L::Folder } else { L::File }, name.clone(), None, end, p).on_click(
+                cx.listener(move |v, _, _, cx| {
+                    if dir {
+                        let root = v.remote_root();
+                        v.remote_go(root, remote_path.clone(), cx);
+                    } else {
+                        v.remote_download(remote_path.clone(), name.clone(), cx);
+                    }
+                }),
+            ),
+        );
+    }
+    col.into_any_element()
+}
+
+fn breadcrumb(view: &ServicesView, root: &str, path: &str, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let label = view.remote.as_ref().and_then(|s| s.roots.iter().find(|r| r.id == root)).map(|r| r.label.clone()).unwrap_or_else(|| root.to_string());
+    let mut row = h_flex().gap_1().items_center().flex_wrap().px_1().pb_2();
+    let at_root = path.is_empty();
+    row = row.child(crumb("svc-remote-crumb-root", label, at_root, p).on_click(cx.listener(|v, _, _, cx| {
+        let root = v.remote_root();
+        v.remote_go(root, String::new(), cx);
+    })));
+    let mut so_far = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        if !so_far.is_empty() {
+            so_far.push('/');
+        }
+        so_far.push_str(part);
+        let target = so_far.clone();
+        let here = target == path;
+        row = row.child(
+            crumb(format!("svc-remote-crumb-{target}"), part.to_string(), here, p)
+                .on_click(cx.listener(move |v, _, _, cx| v.remote_go(v.remote_root(), target.clone(), cx))),
+        );
+    }
+    row.into_any_element()
+}
+
+fn crumb(id: impl Into<ElementId>, label: String, here: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded(px(4.))
+        .text_xs()
+        .cursor_pointer()
+        .when(here, |d| d.text_color(p.text).font_weight(FontWeight::MEDIUM))
+        .when(!here, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
+        .child(crate::rtl::display_text(&label))
+}

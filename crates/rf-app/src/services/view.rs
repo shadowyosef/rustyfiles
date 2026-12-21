@@ -5,6 +5,7 @@
 //! The server lives in [`runtime`] (a process-wide static), so this view may
 //! come and go without stopping a running server.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +17,10 @@ use crate::prompt::{self, Button, Kind};
 use crate::t;
 use crate::theme::Palette;
 
+use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
-use super::{forms, header, link_page, link_runtime, share_page};
+use super::share_client::ShareClient;
+use super::{forms, header, link_page, link_runtime, remote_page, share_page};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -37,6 +40,9 @@ pub struct ServicesView {
     pub(super) link_qr: Option<Arc<RenderImage>>,
     seen_pending: Option<link_runtime::Pending>,
     seen_trusted: usize,
+    /// The device being browsed from inside the app, and the sign-ins of this run.
+    pub(super) remote: Option<RemoteShare>,
+    share_sessions: HashMap<String, String>,
     _watch: Task<()>,
 }
 
@@ -82,6 +88,8 @@ impl ServicesView {
             link_qr: None,
             seen_pending,
             seen_trusted,
+            remote: None,
+            share_sessions: HashMap::new(),
             _watch: watch,
         };
         view.ensure_qr();
@@ -302,6 +310,213 @@ impl ServicesView {
         self.seen_trusted = self.link.trusted().len();
         cx.notify();
     }
+
+    /// The root the remote browser is on (the breadcrumb's first crumb).
+    pub(super) fn remote_root(&self) -> String {
+        self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()
+    }
+
+    /// Opens one discovered device in the app (its page is read through `share_client`).
+    pub(super) fn open_device(&mut self, device: DiscoveredServer, cx: &mut Context<Self>) {
+        let client = ShareClient::new(&device.url());
+        self.remote = Some(RemoteShare {
+            client,
+            device,
+            info: Default::default(),
+            roots: Vec::new(),
+            root: String::new(),
+            path: String::new(),
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+        });
+        self.load_remote_info(cx);
+    }
+
+    fn load_remote_info(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.remote.as_ref().map(|s| s.client.clone()) else { return };
+        cx.spawn(async move |this, cx| {
+            let info = cx.background_executor().spawn(async move { client.info() }).await;
+            let _ = this.update(cx, |v, cx| {
+                let device = v.remote.as_ref().map(|s| s.device.name.clone()).unwrap_or_default();
+                let cached = v.share_sessions.get(&device).cloned();
+                match info {
+                    Ok(info) => {
+                        let needs_sign_in = !info.open;
+                        if let Some(s) = &mut v.remote {
+                            s.info = info;
+                            s.loading = false;
+                        }
+                        if needs_sign_in {
+                            if let Some(password) = cached {
+                                v.remote_login(password, cx);
+                            }
+                        } else {
+                            v.load_remote_roots(cx);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(s) = &mut v.remote {
+                            s.loading = false;
+                            s.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The password dialog of a device that asks for one.
+    pub(super) fn ask_share_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(device) = self.remote.as_ref().map(|s| s.device.name.clone()) else { return };
+        let me = cx.entity().downgrade();
+        prompt::show_secret(
+            format!("{}: {device}", t!("Password")),
+            Some(t!("This device asks for its password.").to_string()),
+            t!("Password").to_string(),
+            vec![
+                Button::new(t!("Sign in"), Kind::Primary, move |text, _, cx| {
+                    let password = text.unwrap_or_default();
+                    if password.is_empty() {
+                        return Err(t!("A password is needed").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| {
+                        let name = v.remote.as_ref().map(|s| s.device.name.clone()).unwrap_or_default();
+                        v.share_sessions.insert(name, password.clone());
+                        v.remote_login(password, cx);
+                    });
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn remote_login(&mut self, password: String, cx: &mut Context<Self>) {
+        let Some(client) = self.remote.as_ref().map(|s| s.client.clone()) else { return };
+        if let Some(s) = &mut self.remote {
+            s.loading = true;
+            s.error = None;
+        }
+        cx.spawn(async move |this, cx| {
+            let (client, result) = cx.background_executor().spawn(async move {
+                let mut client = client;
+                let result = client.login(&password);
+                (client, result)
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(s) = &mut v.remote {
+                    s.client = client;
+                    s.loading = false;
+                    s.error = result.err();
+                }
+                if v.remote.as_ref().is_some_and(|s| s.error.is_none()) {
+                    v.load_remote_roots(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_remote_roots(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.remote.as_ref().map(|s| s.client.clone()) else { return };
+        if let Some(s) = &mut self.remote {
+            s.loading = true;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.roots() }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(s) = &mut v.remote {
+                    s.loading = false;
+                    match result {
+                        Ok(roots) => {
+                            s.roots = roots;
+                            if s.root.is_empty() {
+                                s.root = s.roots.first().map(|r| r.id.clone()).unwrap_or_default();
+                            }
+                        }
+                        Err(e) => s.error = Some(e),
+                    }
+                }
+                let (root, path) = v.remote.as_ref().map(|s| (s.root.clone(), s.path.clone())).unwrap_or_default();
+                if root.is_empty() {
+                    cx.notify();
+                } else {
+                    v.remote_refresh(root, path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// One folder of the open device.
+    pub(super) fn remote_go(&mut self, root: String, path: String, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.remote {
+            s.root = root.clone();
+            s.path = path.clone();
+        }
+        self.remote_refresh(root, path, cx);
+    }
+
+    fn remote_refresh(&mut self, root: String, path: String, cx: &mut Context<Self>) {
+        let Some(client) = self.remote.as_ref().map(|s| s.client.clone()) else { return };
+        if let Some(s) = &mut self.remote {
+            s.loading = true;
+            s.error = None;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.list(&root, &path) }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(s) = &mut v.remote {
+                    s.loading = false;
+                    match result {
+                        Ok(entries) => s.entries = entries,
+                        Err(e) => s.error = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Downloads one file of the open device into Downloads.
+    pub(super) fn remote_download(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        let Some((client, root)) = self.remote.as_ref().map(|s| (s.client.clone(), s.root.clone())) else { return };
+        let dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.download(&root, &path, &dir, &name) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(path) => v.notice = Some(t!("Downloaded to {path}").replace("{path}", &path.display().to_string())),
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Forgets the sign-in of the open device and goes back to the devices.
+    pub(super) fn remote_sign_out(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.remote {
+            self.share_sessions.remove(&session.device.name);
+            session.client.sign_out();
+        }
+        self.remote = None;
+        cx.notify();
+    }
+
+    pub(super) fn remote_back(&mut self, cx: &mut Context<Self>) {
+        self.remote = None;
+        cx.notify();
+    }
 }
 
 impl Render for ServicesView {
@@ -314,12 +529,13 @@ impl Render for ServicesView {
             }
             _ => {
                 self.ensure_qr();
+                let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };
                 v_flex()
                     .size_full()
                     .text_color(p.text)
                     .child(header::render(self, &p, cx))
                     .child(div().h(px(1.)).bg(p.divider))
-                    .child(share_page::render(self, &p, cx))
+                    .child(body)
                     .into_any_element()
             }
         }

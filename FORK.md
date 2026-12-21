@@ -31,6 +31,8 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   view.rs                    ServicesView (a Location::Service tab)
   header.rs                  Web Share's state, address + copy/open, Start/Stop, Settings, Refresh
   share_page.rs              QR, shared folders, available devices
+  share_client.rs            browsing another device's server (login, roots, list, download)
+  remote_page.rs             that device's folders drawn inside the app
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
   forms.rs                   the settings dialog (prompt::show_form body)
   qr.rs                      the QR code of an address or a pairing text
@@ -67,9 +69,6 @@ expected: the other 48 languages fall back to English.
 - `notch-link`'s `transport::tests::pairing_through_the_relay` is timing-flaky
   when the whole suite runs in parallel (it passes alone): it is the vendored
   test, not changed here.
-- Opening another device's share inside the app (not only in the browser) needs
-  a client for share-core's session API; it is the next step. Today the
-  devices list opens the device's page in the browser.
 
 ## Updating from upstream
 

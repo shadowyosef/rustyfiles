@@ -8135,6 +8135,7 @@ dependencies = [
  "notch-link",
  "notch-link-proto",
  "parking_lot 0.12.5",
+ "percent-encoding",
  "png 0.18.1",
  "qrcode",
  "raw-window-handle",

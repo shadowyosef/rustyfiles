@@ -145,9 +145,16 @@ fn devices_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
     }
     for (i, device) in devices.into_iter().enumerate() {
         let url = device.url();
+        let target = device.clone();
+        let end = widgets::icon_button(("svc-device-open", i), L::Monitor, t!("Open in browser"), p)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                super::header::open_url(&url);
+            }))
+            .into_any_element();
         list = list.child(
-            widgets::list_row(("svc-device", i), L::Monitor, device.name.clone(), Some(device.host.clone()), Some(div().text_xs().text_color(p.text_secondary).child(device.port.to_string()).into_any_element()), p)
-                .on_click(cx.listener(move |_, _, _, _| super::header::open_url(&url))),
+            widgets::list_row(("svc-device", i), L::Monitor, device.name.clone(), Some(format!("{}:{}", device.host, device.port)), Some(end), p)
+                .on_click(cx.listener(move |v, _, _, cx| v.open_device(target.clone(), cx))),
         );
     }
     let count = view.devices.len();
