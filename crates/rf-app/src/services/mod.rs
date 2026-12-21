@@ -25,6 +25,7 @@ pub mod sync;
 pub mod system_forms;
 pub mod system_page;
 pub mod system_runtime;
+pub mod system_widget;
 pub mod view;
 pub mod widgets;
 

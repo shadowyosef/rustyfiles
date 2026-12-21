@@ -39,7 +39,8 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                     .child(div().text_xs().text_color(p.text_secondary).child(format!("{} {}s", t!("Every"), prefs.update_secs))),
             )
             .child(div().flex_1())
-            .child(widgets::button("sys-settings", t!("Settings"), false, p).on_click(cx.listener(|v, _, window, cx| v.open_system_settings(window, cx)))),
+            .child(widgets::button("sys-settings", t!("Settings"), false, p).on_click(cx.listener(|v, _, window, cx| v.open_system_settings(window, cx))))
+            .child(widgets::button("sys-widget", if prefs.widget { t!("Hide from the taskbar") } else { t!("Show on the taskbar") }, false, p).on_click(cx.listener(|v, _, _, cx| v.toggle_system_widget(cx)))),
     );
     let mut grid = h_flex().gap_2().flex_wrap();
     for id in prefs.visible() {

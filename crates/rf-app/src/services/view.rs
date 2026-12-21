@@ -824,6 +824,19 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// Puts the live strip on the taskbar, or takes it away.
+    pub(super) fn toggle_system_widget(&mut self, cx: &mut Context<Self>) {
+        let mut prefs = self.system.prefs();
+        prefs.widget = !prefs.widget;
+        let _ = self.system.save_prefs(prefs.clone());
+        if prefs.widget {
+            super::system_widget::SystemWidget::open(cx);
+        } else {
+            super::system_widget::SystemWidget::close(cx);
+        }
+        cx.notify();
+    }
+
     /// The root the remote browser is on (the breadcrumb's first crumb).
     pub(super) fn remote_root(&self) -> String {
         self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()
