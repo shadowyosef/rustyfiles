@@ -40,6 +40,9 @@ pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
             cx.notify();
         }))
     });
+    let open = address.clone().map(|a| {
+        widgets::icon_button("svc-open", L::Monitor, t!("Open in browser"), p).on_click(cx.listener(move |_, _, _, _| open_url(&a)))
+    });
     let error = view.error.clone();
     let notice = view.notice.clone();
     v_flex()
@@ -76,8 +79,17 @@ pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
                 .pl(px(40.))
                 .child(div().text_sm().text_color(p.text_secondary).child(a))
                 .children(copy)
+                .children(open)
         }))
         .children(error.map(|e| div().pl(px(40.)).text_xs().text_color(p.danger).child(e)))
         .children(notice.map(|n| div().pl(px(40.)).text_xs().text_color(p.text_secondary).child(n)))
         .into_any_element()
+}
+
+/// Opens the share address in the user's browser (the page the phone sees, from this PC).
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    let _ = rf_win::shell::open(std::path::Path::new(url));
+    #[cfg(not(windows))]
+    let _ = url;
 }
