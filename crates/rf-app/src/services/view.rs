@@ -20,7 +20,10 @@ use crate::theme::Palette;
 use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
-use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms, system_page, system_runtime};
+use super::{
+    azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms, system_page,
+    system_runtime,
+};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -61,6 +64,11 @@ pub struct ServicesView {
     /// What the last "programs on the network" scan found.
     pub(super) system_apps: Vec<rf_sysmon::apps::AppConn>,
     pub(super) apps_scanning: bool,
+    /// The Azkar service: its runtime, the store the page draws, and the routine
+    /// running now (its id and the index of its item).
+    pub(super) azkar: azkar_runtime::AzkarRuntime,
+    pub(super) azkar_store: rf_azkar::Store,
+    pub(super) current: Option<(String, usize)>,
     _watch: Task<()>,
 }
 
@@ -112,6 +120,14 @@ impl ServicesView {
                         changed = true;
                     }
                 }
+                if v.service == "azkar" {
+                    let now = azkar_runtime::now_minutes();
+                    for (target, name) in v.azkar.due(now) {
+                        v.azkar.mark_fired(&target, now);
+                        v.notice = Some(format!("{}: {name}", t!("Reminder")));
+                        changed = true;
+                    }
+                }
                 if let Some(frame) = v.link.take_frame() {
                     v.last_frame = Some(frame);
                     changed = true;
@@ -132,6 +148,8 @@ impl ServicesView {
                 break;
             };
         });
+        let azkar = azkar_runtime::runtime().clone();
+        let azkar_store = azkar.store();
         let mut view = Self {
             service,
             runtime,
@@ -162,6 +180,9 @@ impl ServicesView {
             system_snap: system_runtime::runtime().snapshot(),
             system_apps: Vec::new(),
             apps_scanning: false,
+            azkar,
+            azkar_store,
+            current: None,
             _watch: watch,
         };
         view.ensure_qr();
@@ -178,6 +199,7 @@ impl ServicesView {
             "web-share" => t!("Web Share").to_string(),
             "link" => t!("Link").to_string(),
             "system" => t!("System").to_string(),
+            "azkar" => t!("Azkar").to_string(),
             other => other.to_string(),
         }
     }
@@ -1280,6 +1302,7 @@ impl Render for ServicesView {
                 link_page::render(self, &p, cx)
             }
             "system" => system_page::render(self, &p, cx),
+            "azkar" => azkar_page::render(self, &p, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };

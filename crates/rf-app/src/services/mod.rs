@@ -8,7 +8,14 @@
 //! - `forms`: the settings dialog (in the app's prompt)
 //! - `qr`: the QR code of the share address
 //! - `widgets`: the small pieces it draws with
+//!
+//! Azkar (`Location::Service("azkar")`) is the `rf_azkar` engine with a page
+//! here: `azkar_runtime` keeps its store, `azkar_page` draws it and
+//! `azkar_forms` is its settings dialog.
 
+pub mod azkar_forms;
+pub mod azkar_page;
+pub mod azkar_runtime;
 pub mod forms;
 pub mod header;
 pub mod input;

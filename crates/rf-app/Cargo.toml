@@ -29,6 +29,7 @@ rf-convert.workspace = true
 rf-nearby.workspace = true
 share-core = { path = "../share-core" }
 rf-sysmon = { path = "../rf-sysmon" }
+rf-azkar = { path = "../rf-azkar" }
 notch-link = { path = "../notch-link" }
 notch-link-proto = { path = "../notch-link-proto" }
 qrcode = "0.14"
