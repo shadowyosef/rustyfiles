@@ -1,76 +1,61 @@
-//! The Services page: Web Share's server controls, the devices running it on
-//! this network, and browsing one of them. The page is a `Location::Service`
-//! tab, drawn by `FolderView` like HyperDownload's page is.
+//! The Services page: Web Share's server controls, its shared folders, its QR
+//! code and the devices running it on this network. The page is a
+//! `Location::Service` tab, drawn by `FolderView` like HyperDownload's page is.
 //!
-//! The server and the discovery live in [`runtime`] (a global), so this view
-//! may come and go without stopping a running server.
+//! The server lives in [`runtime`] (a process-wide static), so this view may
+//! come and go without stopping a running server.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
-use rf_services::Device;
-use rf_services::client::RemoteClient;
-use rf_services::fs::Entry;
+use share_core::discovery::DiscoveredServer;
 
 use crate::prompt::{self, Button, Kind};
 use crate::t;
 use crate::theme::Palette;
 
-use super::{devices, forms, header, remote, runtime};
-
-/// One device being browsed, and what its server said.
-pub struct RemoteSession {
-    pub client: RemoteClient,
-    pub device: Device,
-    /// Path on the device, `/`-separated, empty for its root.
-    pub path: String,
-    pub entries: Vec<Entry>,
-    pub loading: bool,
-    pub error: Option<String>,
-}
+use super::runtime::{self, Prefs, ShareRuntime};
+use super::{forms, header, share_page};
 
 pub struct ServicesView {
     pub(super) service: String,
-    pub(super) runtime: runtime::ServicesRuntime,
-    pub(super) devices: Vec<Device>,
-    /// Signed-in devices of this app run (in memory only).
-    pub(super) sessions: HashMap<String, (String, String)>,
-    pub(super) remote: Option<RemoteSession>,
+    pub(super) runtime: ShareRuntime,
+    pub(super) prefs: Prefs,
+    pub(super) devices: Vec<DiscoveredServer>,
+    pub(super) scanning: bool,
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
     pub(super) stopping: bool,
-    _tick: Task<()>,
+    /// The URL the QR code stands for, and the code itself.
+    pub(super) qr_for: String,
+    pub(super) qr: Option<Arc<RenderImage>>,
 }
 
 impl ServicesView {
     pub fn new(service: String, cx: &mut Context<Self>) -> Self {
         let runtime = runtime::runtime().clone();
+        let prefs = runtime.prefs();
         let devices = runtime.devices();
-        let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let Ok(()) = this.update(cx, |v, cx| {
-                let now = v.runtime.devices();
-                if now != v.devices {
-                    v.devices = now;
-                    cx.notify();
-                }
-            }) else {
-                break;
-            };
-        });
-        Self {
+        let scanned = runtime.scanned();
+        let mut view = Self {
             service,
             runtime,
+            prefs,
             devices,
-            sessions: HashMap::new(),
-            remote: None,
+            scanning: false,
             notice: None,
             error: None,
             stopping: false,
-            _tick: tick,
+            qr_for: String::new(),
+            qr: None,
+        };
+        view.ensure_qr();
+        if !scanned {
+            view.scan(cx);
         }
+        view
     }
 
     /// The id of a service as the page's title shows it.
@@ -86,9 +71,22 @@ impl ServicesView {
         &self.service
     }
 
+    /// The QR code of the running server's address (made again when it changes).
+    pub(super) fn ensure_qr(&mut self) {
+        let Some(url) = self.runtime.url() else {
+            self.qr = None;
+            self.qr_for.clear();
+            return;
+        };
+        if url != self.qr_for {
+            self.qr = super::qr::image(&url);
+            self.qr_for = url;
+        }
+    }
+
     /// Starts the server, or stops it (stopping runs off the UI thread: it may
-    /// wait for an open download).
-    pub(super) fn toggle_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// wait for an open request).
+    pub(super) fn toggle_server(&mut self, cx: &mut Context<Self>) {
         if self.runtime.is_running() {
             let rt = self.runtime.clone();
             self.stopping = true;
@@ -98,28 +96,48 @@ impl ServicesView {
                 let _ = this.update(cx, |v, cx| {
                     v.stopping = false;
                     v.notice = Some(t!("Server stopped").to_string());
+                    v.qr = None;
+                    v.qr_for.clear();
                     cx.notify();
                 });
             })
             .detach();
-        } else if self.runtime.config().ready().is_err() {
-            self.open_settings(window, cx);
         } else {
             match self.runtime.start() {
                 Ok(()) => {
                     self.error = None;
                     self.notice = Some(t!("Server started").to_string());
+                    self.ensure_qr();
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.error = Some(e),
             }
         }
         cx.notify();
     }
 
+    /// Looks for share servers on the network (the scan is blocking, so it
+    /// runs on a background thread).
+    pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let rt = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async move { rt.scan_devices(Duration::from_secs(2)) }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.devices = v.runtime.devices();
+                v.scanning = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The settings dialog (the app's own prompt, with our form in it).
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let config = self.runtime.config();
-        let form = cx.new(|cx| forms::SettingsForm::new(&config, window, cx));
+        let form = cx.new(|cx| forms::SettingsForm::new(&self.prefs, window, cx));
         let body = forms::body(
             form.clone(),
             |f, window, cx| f.has_keys(window, cx),
@@ -128,9 +146,10 @@ impl ServicesView {
         let runtime = self.runtime.clone();
         let me = cx.entity().downgrade();
         let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
-            let config = form.read(cx).config(cx)?;
-            runtime.save_config(config).map_err(|e| e.to_string())?;
+            let prefs = form.read(cx).values(cx)?;
+            runtime.save_prefs(prefs).map_err(|e| e.to_string())?;
             let _ = me.update(cx, |v, cx| {
+                v.prefs = v.runtime.prefs();
                 v.error = None;
                 v.notice = Some(t!("Settings saved").to_string());
                 cx.notify();
@@ -147,160 +166,76 @@ impl ServicesView {
         );
     }
 
-    /// A device row was clicked: straight in when it is open, the sign-in first when it is protected.
-    pub(super) fn connect(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((user, password)) = self.sessions.get(&device.id).cloned() {
-            self.open_device(device, Some((user, password)), cx);
-        } else if device.auth {
-            self.ask_auth(device, window, cx);
-        } else {
-            self.open_device(device, None, cx);
-        }
-    }
-
-    fn ask_auth(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| forms::AuthForm::new(&device.name, window, cx));
-        let body = forms::body(
-            form.clone(),
-            |f, window, cx| f.has_keys(window, cx),
-            |f, first, window, cx| f.enter(first, window, cx),
-        );
-        let me = cx.entity().downgrade();
-        let target = device.clone();
-        let ok = Button::new(t!("Sign in"), Kind::Primary, move |_, _, cx| {
-            let (user, password) = form.read(cx).values(cx);
-            if user.is_empty() || password.is_empty() {
-                return Err(t!("A user name and a password are needed").to_string());
-            }
-            let _ = me.update(cx, |v, cx| {
-                v.sessions.insert(target.id.clone(), (user, password));
-                let auth = v.sessions.get(&target.id).cloned();
-                v.open_device(target.clone(), auth, cx);
-                cx.notify();
-            });
-            Ok(())
-        });
-        prompt::show_form(
-            format!("{}: {}", t!("Sign in"), device.name),
-            Some(t!("{device} asks for a user name and password.").replace("{device}", &device.name)),
-            body,
-            vec![ok, Button::cancel()],
-            window,
-            cx,
-        );
-    }
-
-    fn open_device(&mut self, device: Device, auth: Option<(String, String)>, cx: &mut Context<Self>) {
-        let Some(base) = device.http_base() else {
-            self.error = Some(t!("This device has no address").to_string());
-            return;
-        };
-        let mut client = RemoteClient::new(base);
-        if let Some((user, password)) = auth {
-            client = client.with_auth(user, password);
-        }
-        self.remote = Some(RemoteSession { client, device, path: String::new(), entries: Vec::new(), loading: true, error: None });
-        self.notice = None;
-        self.error = None;
-        self.load_remote(cx);
-    }
-
-    pub(super) fn load_remote(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.remote.as_ref() else { return };
-        let (client, path) = (session.client.clone(), session.path.clone());
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { client.list(&path) }).await;
-            let _ = this.update(cx, |v, cx| {
-                if let Some(session) = &mut v.remote {
-                    session.loading = false;
-                    match result {
-                        Ok(rows) => {
-                            session.entries = rows;
-                            session.error = None;
-                        }
-                        Err(e) => session.error = Some(e.to_string()),
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Goes into one folder of the open device.
-    pub(super) fn go_remote(&mut self, path: String, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.remote {
-            session.path = path;
-            session.loading = true;
-            session.error = None;
-        }
-        self.load_remote(cx);
-    }
-
-    /// Downloads one file of the open device into the Downloads folder.
-    pub(super) fn download(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(session) = self.remote.as_ref() else { return };
-        let path = if session.path.is_empty() { name } else { format!("{}/{}", session.path, name) };
-        let client = session.client.clone();
-        let dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { client.download(&path, &dir) }).await;
-            let _ = this.update(cx, |v, cx| {
-                match result {
-                    Ok(path) => v.notice = Some(t!("Downloaded to {path}").replace("{path}", &path.display().to_string())),
-                    Err(e) => v.error = Some(e.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Asks for one file and sends it into the folder open on the device.
-    pub(super) fn upload(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.remote.as_ref() else { return };
-        let (client, dir) = (session.client.clone(), session.path.clone());
+    /// Adds one folder to the shared list (the first one leaves the drives out).
+    pub(super) fn add_root(&mut self, cx: &mut Context<Self>) {
         let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
         rf_win::sta::run(move |owner| {
-            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to upload"), rf_win::dialogs::Pick::File { filters: &[] }));
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose the folder to share"), rf_win::dialogs::Pick::Folder));
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(file)) = rx.await else { return };
-            let result = cx.background_executor().spawn(async move { client.upload(&dir, &file) }).await;
+            let Ok(Some(path)) = rx.await else { return };
             let _ = this.update(cx, |v, cx| {
-                match result {
-                    Ok(path) => {
-                        v.notice = Some(t!("Uploaded to {path}").replace("{path}", &path));
+                let mut prefs = v.prefs.clone();
+                prefs.add_root(path);
+                match v.runtime.save_prefs(prefs) {
+                    Ok(()) => {
+                        v.prefs = v.runtime.prefs();
+                        v.notice = Some(t!("Settings saved").to_string());
                         v.error = None;
                     }
                     Err(e) => v.error = Some(e.to_string()),
                 }
-                v.load_remote(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Back to the devices list (and forget the sign-in of that device).
-    pub(super) fn sign_out(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &self.remote {
-            self.sessions.remove(&session.device.id);
+    /// Back to the whole computer.
+    pub(super) fn reset_roots(&mut self, cx: &mut Context<Self>) {
+        let mut prefs = self.prefs.clone();
+        prefs.reset_roots();
+        self.apply_prefs(prefs, cx);
+    }
+
+    /// Takes one folder out of the list (the drives of "whole computer" are
+    /// not a list: there is nothing to take out).
+    pub(super) fn remove_root(&mut self, index: usize, cx: &mut Context<Self>) {
+        let mut prefs = self.prefs.clone();
+        if index < prefs.roots.len() {
+            prefs.roots.remove(index);
         }
-        self.remote = None;
+        self.apply_prefs(prefs, cx);
+    }
+
+    /// Saves the preferences and reads them back, or shows why not.
+    fn apply_prefs(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
+        match self.runtime.save_prefs(prefs) {
+            Ok(()) => {
+                self.prefs = self.runtime.prefs();
+                self.notice = Some(t!("Settings saved").to_string());
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
         cx.notify();
     }
 
-    pub(super) fn back_to_devices(&mut self, cx: &mut Context<Self>) {
-        self.remote = None;
-        cx.notify();
+    /// The address of the running server (for the devices card's button).
+    pub(super) fn running_address(&self) -> Option<String> {
+        self.runtime.url()
     }
 }
 
 impl Render for ServicesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        let body = if self.remote.is_some() { remote::render(self, &p, cx) } else { devices::render(self, &p, cx) };
-        v_flex().size_full().text_color(p.text).child(header::render(self, &p, cx)).child(div().h(px(1.)).bg(p.divider)).child(body)
+        self.ensure_qr();
+        v_flex()
+            .size_full()
+            .text_color(p.text)
+            .child(header::render(self, &p, cx))
+            .child(div().h(px(1.)).bg(p.divider))
+            .child(share_page::render(self, &p, cx))
     }
 }

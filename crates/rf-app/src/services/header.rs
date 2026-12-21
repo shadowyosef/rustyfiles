@@ -1,5 +1,5 @@
 //! The Services page's header: what this is, the server's state, its address
-//! (with copy), Start / Stop, Settings and Refresh.
+//! (with copy and open), Start / Stop, Settings and Refresh.
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -13,26 +13,19 @@ use super::widgets;
 
 pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
     let running = view.runtime.is_running();
-    let address = view.runtime.shown_address();
+    let address = view.runtime.url();
     let subtitle = format!("{} · {}", ServicesView::display_name(&view.service), t!("Files over the local network"));
     let toggle_label = if view.stopping {
-        t!("Stopping...").to_string()
+        t!("Stopping...")
     } else if running {
-        t!("Stop Server").to_string()
+        t!("Stop Server")
     } else {
-        t!("Start Server").to_string()
+        t!("Start Server")
     };
-    let toggle = widgets::button("svc-toggle", toggle_label, !running, p)
-        .on_click(cx.listener(|v, _, window, cx| v.toggle_server(window, cx)));
+    let toggle = widgets::button("svc-toggle", toggle_label, !running, p).on_click(cx.listener(|v, _, _, cx| v.toggle_server(cx)));
     let settings = widgets::icon_button("svc-settings", L::Settings, "Settings", p)
         .on_click(cx.listener(|v, _, window, cx| v.open_settings(window, cx)));
-    let refresh = view.remote.is_none().then(|| {
-        widgets::icon_button("svc-refresh", L::RefreshCw, "Refresh", p).on_click(cx.listener(|v, _, _, cx| {
-            v.runtime.refresh_devices();
-            v.devices = v.runtime.devices();
-            cx.notify();
-        }))
-    });
+    let refresh = widgets::icon_button("svc-refresh", L::RefreshCw, "Refresh", p).on_click(cx.listener(|v, _, _, cx| v.scan(cx)));
     let copy = address.clone().map(|a| {
         widgets::icon_button("svc-copy", L::Copy, "Copy address", p).on_click(cx.listener(move |v, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(a.clone()));
@@ -40,9 +33,9 @@ pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
             cx.notify();
         }))
     });
-    let open = address.clone().map(|a| {
-        widgets::icon_button("svc-open", L::Monitor, t!("Open in browser"), p).on_click(cx.listener(move |_, _, _, _| open_url(&a)))
-    });
+    let open = address
+        .clone()
+        .map(|a| widgets::icon_button("svc-open", L::Monitor, t!("Open in browser"), p).on_click(cx.listener(move |_, _, _, _| open_url(&a))));
     let error = view.error.clone();
     let notice = view.notice.clone();
     v_flex()
@@ -65,12 +58,17 @@ pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
                         .bg(p.accent.opacity(0.14))
                         .child(Icon::new(L::Server).size(px(16.)).text_color(p.accent)),
                 )
-                .child(v_flex().min_w_0().child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Services"))).child(div().text_xs().text_color(p.text_secondary).truncate().child(subtitle)))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Services")))
+                        .child(div().text_xs().text_color(p.text_secondary).truncate().child(subtitle)),
+                )
                 .child(div().flex_1())
                 .child(widgets::status(running, p))
                 .child(toggle)
                 .child(settings)
-                .children(refresh),
+                .child(refresh),
         )
         .children(address.map(|a| {
             h_flex()
@@ -87,7 +85,7 @@ pub fn render(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
 }
 
 /// Opens the share address in the user's browser (the page the phone sees, from this PC).
-fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     #[cfg(windows)]
     let _ = rf_win::shell::open(std::path::Path::new(url));
     #[cfg(not(windows))]

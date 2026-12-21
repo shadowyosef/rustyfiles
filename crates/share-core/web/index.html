@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d12">
+  <meta name="color-scheme" content="dark light">
+  <title>Shadow Share</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+</head>
+<body>
+  <div id="app" class="app" data-view="grid">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" id="brand-mark"></span>
+        <div class="brand-text">
+          <strong id="device-name">Shadow Notch</strong>
+          <span class="muted" id="device-status">—</span>
+        </div>
+      </div>
+      <nav class="side-nav">
+        <button class="side-item" data-nav="home" id="nav-home">
+          <span class="ico" data-icon="home"></span><span data-i18n="nav.home">الرئيسية</span>
+        </button>
+        <button class="side-item active" data-nav="browse" id="nav-browse">
+          <span class="ico" data-icon="folder"></span><span data-i18n="nav.files">الملفات</span>
+        </button>
+        <button class="side-item" data-nav="recent" id="nav-recent">
+          <span class="ico" data-icon="clock"></span><span data-i18n="nav.recent">الأخيرة</span>
+        </button>
+        <button class="side-item" data-nav="sessions" id="nav-sessions">
+          <span class="ico" data-icon="devices"></span><span data-i18n="nav.sessions">الأجهزة</span>
+        </button>
+      </nav>
+      <div class="side-section">
+        <div class="side-title" data-i18n="nav.roots">المجلدات المشاركة</div>
+        <div id="roots" class="roots"></div>
+      </div>
+      <div class="side-section" id="favorites-section" hidden>
+        <div class="side-title" data-i18n="nav.favorites">المفضلة</div>
+        <div id="favorites" class="roots"></div>
+      </div>
+      <div class="side-foot">
+        <button class="side-item" id="theme-toggle">
+          <span class="ico" data-icon="moon"></span><span data-i18n="nav.theme">المظهر</span>
+        </button>
+        <button class="side-item" id="lang-toggle">
+          <span class="ico" data-icon="globe"></span><span id="lang-label">English</span>
+        </button>
+        <button class="side-item" id="logout-btn" hidden>
+          <span class="ico" data-icon="logout"></span><span data-i18n="nav.logout">خروج</span>
+        </button>
+      </div>
+    </aside>
+
+    <header class="topbar">
+      <button class="icon-btn" id="menu-btn" aria-label="menu"><span class="ico" data-icon="menu"></span></button>
+      <div class="nav-buttons">
+        <button class="icon-btn" id="back-btn" aria-label="back"><span class="ico" data-icon="back"></span></button>
+        <button class="icon-btn" id="forward-btn" aria-label="forward"><span class="ico" data-icon="forward"></span></button>
+        <button class="icon-btn" id="up-btn" aria-label="up"><span class="ico" data-icon="up"></span></button>
+        <button class="icon-btn" id="refresh-btn" aria-label="refresh"><span class="ico" data-icon="refresh"></span></button>
+      </div>
+      <nav id="crumbs" class="crumbs" aria-label="breadcrumb"></nav>
+      <div class="topbar-right">
+        <div class="search-box">
+          <span class="ico" data-icon="search"></span>
+          <input id="search" type="search" autocomplete="off" spellcheck="false" placeholder="بحث…" aria-label="search">
+          <button class="icon-btn small" id="search-clear" hidden><span class="ico" data-icon="close"></span></button>
+        </div>
+        <button class="icon-btn" id="view-toggle" aria-label="view"><span class="ico" data-icon="grid"></span></button>
+        <button class="icon-btn" id="sort-btn" aria-label="sort"><span class="ico" data-icon="sort"></span></button>
+        <button class="primary-btn" id="upload-btn"><span class="ico" data-icon="upload"></span><span data-i18n="action.upload">رفع</span></button>
+        <button class="icon-btn" id="more-btn" aria-label="more"><span class="ico" data-icon="more"></span></button>
+      </div>
+    </header>
+
+    <main id="content" class="content">
+      <div id="banner" class="banner" hidden></div>
+      <div id="listing" class="listing"></div>
+      <div id="empty" class="empty" hidden>
+        <span class="ico big" data-icon="inbox"></span>
+        <p data-i18n="empty.folder">هذا المجلد فارغ</p>
+      </div>
+      <div id="status-line" class="status-line"></div>
+    </main>
+
+    <div id="selection-bar" class="selection-bar" hidden>
+      <span id="selection-count">0</span>
+      <button class="icon-btn" id="sel-download" aria-label="download"><span class="ico" data-icon="download"></span></button>
+      <button class="icon-btn" id="sel-rename" aria-label="rename"><span class="ico" data-icon="pencil"></span></button>
+      <button class="icon-btn danger" id="sel-delete" aria-label="delete"><span class="ico" data-icon="trash"></span></button>
+      <button class="icon-btn" id="sel-clear" aria-label="clear"><span class="ico" data-icon="close"></span></button>
+    </div>
+
+    <div id="drop-zone" class="drop-zone" hidden>
+      <span class="ico big" data-icon="upload"></span>
+      <p data-i18n="upload.drop">أفلت الملفات هنا للرفع</p>
+    </div>
+  </div>
+
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card">
+      <span class="ico giant" data-icon="lock"></span>
+      <h1 id="login-name">Shadow Notch</h1>
+      <p class="muted" data-i18n="login.hint">أدخل كلمة المرور للوصول إلى الملفات</p>
+      <input id="login-password" type="password" inputmode="numeric" autocomplete="current-password" placeholder="••••">
+      <button class="primary-btn wide" type="submit" data-i18n="login.enter">دخول</button>
+      <p id="login-error" class="error" hidden></p>
+      <div id="login-pending" class="login-pending hidden">
+        <span class="spinner"></span>
+        <p class="muted" data-i18n="login.pending">بانتظار موافقة صاحب السيرفر…</p>
+      </div>
+    </form>
+  </div>
+
+  <div id="viewer" class="viewer hidden" aria-modal="true" role="dialog">
+    <header class="viewer-head">
+      <div class="viewer-title">
+        <strong id="viewer-name"></strong>
+        <span id="viewer-meta" class="muted"></span>
+      </div>
+      <div class="viewer-actions">
+        <button class="icon-btn" id="viewer-download" aria-label="download"><span class="ico" data-icon="download"></span></button>
+        <button class="icon-btn" id="viewer-open" aria-label="open tab"><span class="ico" data-icon="external"></span></button>
+        <button class="icon-btn" id="viewer-prev" aria-label="previous"><span class="ico" data-icon="chevron-right"></span></button>
+        <button class="icon-btn" id="viewer-next" aria-label="next"><span class="ico" data-icon="chevron-left"></span></button>
+        <button class="icon-btn" id="viewer-close" aria-label="close"><span class="ico" data-icon="close"></span></button>
+      </div>
+    </header>
+    <div id="viewer-body" class="viewer-body"></div>
+    <div id="viewer-strip" class="viewer-strip"></div>
+  </div>
+
+  <div id="upload-panel" class="upload-panel hidden">
+    <header>
+      <strong data-i18n="upload.title">الرفع</strong>
+      <select id="upload-conflict" class="mini-select" title="on conflict">
+        <option value="rename" data-i18n="conflict.rename">تسمية جديدة</option>
+        <option value="overwrite" data-i18n="conflict.overwrite">استبدال</option>
+        <option value="skip" data-i18n="conflict.skip">تخطي</option>
+      </select>
+      <button class="icon-btn" id="upload-close"><span class="ico" data-icon="close"></span></button>
+    </header>
+    <div id="upload-list" class="upload-list"></div>
+  </div>
+
+  <div id="menu" class="menu hidden"></div>
+  <div id="context" class="context-menu hidden"></div>
+
+  <div id="dialog" class="dialog hidden">
+    <div class="dialog-card">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-text" class="muted"></p>
+      <img id="dialog-image" class="dialog-img" hidden alt="">
+      <input id="dialog-input" type="text" hidden>
+      <div class="dialog-actions">
+        <button class="ghost-btn" id="dialog-cancel" data-i18n="action.cancel">إلغاء</button>
+        <button class="primary-btn" id="dialog-ok" data-i18n="action.ok">موافق</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="picker" class="dialog hidden">
+    <div class="dialog-card picker-card">
+      <h2 data-i18n="picker.title">اختر مجلد الوجهة</h2>
+      <div id="picker-crumbs" class="picker-crumbs"></div>
+      <div id="picker-list" class="picker-list"></div>
+      <div class="picker-new">
+        <input id="picker-new-name" type="text" placeholder="مجلد جديد" data-i18n-placeholder="picker.new">
+        <button class="chip-btn" id="picker-new-btn" data-i18n="picker.create">إنشاء</button>
+      </div>
+      <div class="dialog-actions">
+        <button class="ghost-btn" id="picker-cancel" data-i18n="action.cancel">إلغاء</button>
+        <button class="primary-btn" id="picker-ok" data-i18n="picker.here">اختيار هالمجلد</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts"></div>
+
+  <input id="file-picker" type="file" multiple hidden>
+  <input id="folder-picker" type="file" webkitdirectory directory multiple hidden>
+  <input id="camera-picker" type="file" accept="image/*,video/*" capture="environment" hidden>
+
+  <script src="/js/i18n.js" defer></script>
+  <script src="/js/utils.js" defer></script>
+  <script src="/js/api.js" defer></script>
+  <script src="/js/state.js" defer></script>
+  <script src="/js/gestures.js" defer></script>
+  <script src="/js/player.js" defer></script>
+  <script src="/js/viewer.js" defer></script>
+  <script src="/js/archive.js" defer></script>
+  <script src="/js/upload.js" defer></script>
+  <script src="/js/browser.js" defer></script>
+  <script src="/js/app.js" defer></script>
+</body>
+</html>

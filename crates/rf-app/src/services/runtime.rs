@@ -1,55 +1,141 @@
-//! The Web Share server and its mDNS discovery, kept for the whole app in a
-//! process-wide static: leaving the Services tab (or closing it) must not stop
-//! a running server, and the page may be built at any moment without setting
-//! anything up in the middle of a render.
+//! Web Share's server and discovery, kept for the whole app in a process-wide
+//! static: leaving the Services tab (or closing it) must not stop a running
+//! server, and the page may be built at any moment without setting anything up
+//! in the middle of a render.
 //!
-//! Everything network-side is in `rf-services`; this file only holds it for
-//! the UI and loads/saves the settings.
+//! The engine is Shadow Notch's `share-core` (vendored in `crates/share-core`):
+//! the full web page, every drive as a root by default, optional password,
+//! sessions, uploads and WebDAV. This file holds its server for the UI and keeps
+//! the preferences in `web-share.toml`.
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
-use rf_services::{Device, Discovery, RunningServer, ShareConfig, ShareError, ShareState, start_server};
+use serde::{Deserialize, Serialize};
+use share_core::discovery::{DiscoveredServer, discover};
+use share_core::{AccessMode, Permissions, Server, ServerHandle, ServerStatus, ShareConfig, ShareRoot};
 
-/// The one runtime of this app run.
-static RUNTIME: std::sync::OnceLock<ServicesRuntime> = std::sync::OnceLock::new();
+/// The port the page listens on until the user picks another.
+pub const DEFAULT_PORT: u16 = 8080;
+/// The preferences file, in the app's data folder.
+pub const FILE_NAME: &str = "web-share.toml";
 
-/// The process-wide runtime, made on first use.
-pub fn runtime() -> &'static ServicesRuntime {
-    RUNTIME.get_or_init(ServicesRuntime::default)
+/// Where the preferences live: `<data folder>/web-share.toml`.
+pub fn config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE_NAME)
 }
 
-/// The app's data folder for `services.toml` (same place as the settings).
+/// The app's data folder (the same one as the settings).
 pub fn data_dir() -> PathBuf {
     crate::settings::app_dir().unwrap_or_else(std::env::temp_dir)
 }
 
-/// This computer's name, as the page and the mDNS record show it.
+/// This computer's name, as the web page and mDNS show it.
 pub fn device_name() -> String {
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "rustyfiles".to_string())
 }
 
-/// The mDNS instance name: the computer's name made safe, and the port, so two
-/// servers on one machine (or two machines with one name) stay apart.
-pub fn device_id(port: u16) -> String {
-    clean_id(&device_name(), port)
+/// What the Services page keeps between runs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Prefs {
+    pub port: u16,
+    /// The folders shared. Empty: the whole computer (every drive).
+    pub roots: Vec<PathBuf>,
+    /// Empty: open on the network. Set: every other device asks once.
+    pub password: String,
+    pub read_only: bool,
+    pub show_hidden: bool,
 }
 
-fn clean_id(name: &str, port: u16) -> String {
-    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
-    let name = name.trim_matches('-');
-    let name = if name.is_empty() { "rustyfiles" } else { name };
-    format!("{name}-{port}")
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { port: DEFAULT_PORT, roots: Vec::new(), password: String::new(), read_only: true, show_hidden: false }
+    }
+}
+
+impl Prefs {
+    /// Reads the file, or the defaults when it is not there (or is broken).
+    pub fn load(data_dir: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(config_path(data_dir)) else { return Self::default() };
+        match toml::from_str::<Prefs>(&text) {
+            Ok(mut p) => {
+                if p.port == 0 {
+                    p.port = DEFAULT_PORT;
+                }
+                p
+            }
+            Err(e) => {
+                log::warn!("web-share.toml: {e}");
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, data_dir: &Path) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = config_path(data_dir);
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
+    /// A password set means every device has to sign in; none means open.
+    pub fn access(&self) -> AccessMode {
+        if self.password.is_empty() { AccessMode::Open } else { AccessMode::Password(self.password.clone()) }
+    }
+
+    pub fn permissions(&self) -> Permissions {
+        if self.read_only { Permissions::read_only() } else { Permissions::default() }
+    }
+
+    /// The roots the server exposes: the whole computer when none is chosen
+    /// (every drive), else the list (drives and folders).
+    pub fn share_roots(&self) -> Vec<ShareRoot> {
+        if self.roots.is_empty() {
+            share_core::files::drives().into_iter().map(ShareRoot::new).collect()
+        } else {
+            self.roots.iter().cloned().map(ShareRoot::new).collect()
+        }
+    }
+
+    /// Adds one folder to the list (a no-op when it is there already: Windows
+    /// paths ignore case). Adding the first folder leaves the drives out.
+    pub fn add_root(&mut self, path: PathBuf) {
+        let exists = self.roots.iter().any(|r| r.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy()));
+        if !exists {
+            self.roots.push(path);
+        }
+    }
+
+    /// Back to the whole computer.
+    pub fn reset_roots(&mut self) {
+        self.roots.clear();
+    }
+
+    /// The engine's configuration for one start.
+    pub fn config(&self, data_dir: &Path) -> ShareConfig {
+        let roots = self.share_roots();
+        let first = roots.first().map(|r| r.path.clone()).unwrap_or_else(|| PathBuf::from("C:\\"));
+        let mut config = ShareConfig::for_root(first);
+        config.device_name = device_name();
+        config.roots = roots;
+        config.port = self.port;
+        config.access = self.access();
+        config.permissions = self.permissions();
+        config.show_hidden = self.show_hidden;
+        config.cache_dir = data_dir.join("web-share-cache");
+        config
+    }
 }
 
 #[derive(Default)]
 struct Inner {
-    config: Option<ShareConfig>,
-    server: Option<RunningServer>,
-    addr: Option<SocketAddr>,
-    discovery: Option<Arc<Discovery>>,
-    last_error: Option<String>,
+    prefs: Option<Prefs>,
+    server: Option<ServerHandle>,
+    devices: Vec<DiscoveredServer>,
+    scanned: bool,
 }
 
 impl Drop for Inner {
@@ -57,132 +143,139 @@ impl Drop for Inner {
         if let Some(server) = &mut self.server {
             server.stop();
         }
-        if let Some(discovery) = &self.discovery {
-            discovery.shutdown();
-        }
     }
 }
 
-/// The global handle (cheap to clone: the state is shared).
+/// The one runtime of this app run (cheap to clone: the state is shared).
 #[derive(Clone, Default)]
-pub struct ServicesRuntime(Arc<Mutex<Inner>>);
+pub struct ShareRuntime(Arc<Mutex<Inner>>);
 
-impl ServicesRuntime {
+static RUNTIME: OnceLock<ShareRuntime> = OnceLock::new();
+
+/// The process-wide runtime, made on first use.
+pub fn runtime() -> &'static ShareRuntime {
+    RUNTIME.get_or_init(ShareRuntime::default)
+}
+
+impl ShareRuntime {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The settings, read from disk once.
-    pub fn config(&self) -> ShareConfig {
-        if let Some(c) = self.lock().config.clone() {
-            return c;
+    /// The preferences, read from disk once.
+    pub fn prefs(&self) -> Prefs {
+        if let Some(p) = self.lock().prefs.clone() {
+            return p;
         }
-        let c = ShareConfig::load(&data_dir());
-        self.lock().config = Some(c.clone());
-        c
+        let p = Prefs::load(&data_dir());
+        self.lock().prefs = Some(p.clone());
+        p
     }
 
-    /// Writes the settings to `services.toml` and keeps them in memory. A
-    /// running server keeps what it started with (the page says so).
-    pub fn save_config(&self, cfg: ShareConfig) -> std::io::Result<()> {
-        cfg.save(&data_dir())?;
-        self.lock().config = Some(cfg);
+    /// Saves them in memory and on disk. A running server keeps what it started
+    /// with (the settings dialog says so).
+    pub fn save_prefs(&self, prefs: Prefs) -> std::io::Result<()> {
+        prefs.save(&data_dir())?;
+        self.lock().prefs = Some(prefs);
         Ok(())
     }
 
     pub fn is_running(&self) -> bool {
-        self.lock().server.is_some()
+        self.lock().server.as_ref().is_some_and(|s| s.is_running())
     }
 
-    pub fn addr(&self) -> Option<SocketAddr> {
-        self.lock().addr
+    /// The address other devices open (`http://<ip>:<port>/`).
+    pub fn url(&self) -> Option<String> {
+        self.lock().server.as_ref().map(|s| s.url())
     }
 
-    /// `http://<lan ip>:<port>` for the copy button and the page.
-    pub fn shown_address(&self) -> Option<String> {
-        let port = self.addr()?.port();
-        let ip = rf_services::discovery::lan_ip().map(|i| i.to_string()).unwrap_or_else(|| "127.0.0.1".into());
-        Some(format!("http://{ip}:{port}"))
+    pub fn status(&self) -> Option<ServerStatus> {
+        self.lock().server.as_ref().map(|s| s.status())
     }
 
-    /// The discovery daemon, started on first use (browsing while the server is
-    /// off is fine: the devices list is there before one starts).
-    fn discovery(&self) -> Result<Arc<Discovery>, ShareError> {
-        if let Some(d) = self.lock().discovery.clone() {
-            return Ok(d);
-        }
-        let d = Arc::new(Discovery::start().map_err(|e| ShareError::Other(format!("mDNS: {e}")))?);
-        self.lock().discovery = Some(d.clone());
-        Ok(d)
-    }
-
-    /// Starts the server (with its mDNS record) if it is not running.
-    pub fn start(&self) -> Result<(), ShareError> {
+    /// Starts the server on the saved settings.
+    pub fn start(&self) -> Result<(), String> {
         if self.is_running() {
             return Ok(());
         }
-        let cfg = self.config();
-        cfg.ready()?;
-        let name = device_name();
-        let id = device_id(cfg.shown_port());
-        let state = ShareState::new(&cfg, name.clone(), id.clone())?;
-        let server = start_server(state, cfg.port)?;
-        let (addr, port) = (server.addr(), server.port());
-        let discovery = self.discovery()?;
-        if let Err(e) = discovery.advertise(&id, &name, port, true, cfg.read_only, true) {
-            log::warn!("web share mDNS: {e}");
+        let prefs = self.prefs();
+        let config = prefs.config(&data_dir());
+        if config.roots.is_empty() {
+            return Err("no drive or folder to share".to_string());
         }
-        let mut inner = self.lock();
-        inner.server = Some(server);
-        inner.addr = Some(addr);
-        inner.last_error = None;
+        let server = Server::start(config).map_err(|e| format!("{e}"))?;
+        self.lock().server = Some(server);
         Ok(())
     }
 
-    /// Stops the server and withdraws its record. May wait for running
-    /// requests: the page calls it off the UI thread.
+    /// Stops it. May wait for an open request: the page calls it off the UI thread.
     pub fn stop(&self) {
-        let (server, discovery) = {
-            let mut inner = self.lock();
-            (inner.server.take(), inner.discovery.clone())
-        };
-        if let Some(discovery) = discovery {
-            let cfg = self.config();
-            let port = self.addr().map(|a| a.port()).unwrap_or(cfg.shown_port());
-            let _ = discovery.advertise(&device_id(cfg.shown_port()), &device_name(), port, true, cfg.read_only, false);
-        }
+        let server = self.lock().server.take();
         if let Some(mut server) = server {
             server.stop();
         }
-        self.lock().addr = None;
     }
 
-    /// The devices seen on the network (this one left out: the page shows its
-    /// own server above).
-    pub fn devices(&self) -> Vec<Device> {
-        let own = device_id(self.config().shown_port());
-        match self.discovery() {
-            Ok(d) => d.devices().into_iter().filter(|d| d.id != own).collect(),
-            Err(_) => Vec::new(),
-        }
+    /// The share servers seen on the network by the last scan.
+    pub fn devices(&self) -> Vec<DiscoveredServer> {
+        self.lock().devices.clone()
     }
 
-    /// Asks the network again (the refresh button).
-    pub fn refresh_devices(&self) {
-        if let Ok(d) = self.discovery() {
-            let _ = d.browse_again();
-        }
+    pub fn scanned(&self) -> bool {
+        self.lock().scanned
+    }
+
+    /// Looks for share servers for a moment (blocking: the page runs it on a
+    /// background thread) and keeps what answered.
+    pub fn scan_devices(&self, timeout: Duration) {
+        let found = discover(timeout);
+        let mut inner = self.lock();
+        inner.devices = found;
+        inner.scanned = true;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::clean_id;
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rf-share-prefs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
 
     #[test]
-    fn the_instance_name_is_mdns_safe() {
-        assert_eq!(clean_id("DESKTOP-ABC", 47800), "DESKTOP-ABC-47800");
-        assert_eq!(clean_id("my pc_1", 1), "my-pc-1-1");
-        assert_eq!(clean_id("---", 2), "rustyfiles-2");
+    fn the_default_is_the_whole_computer_and_open() {
+        let p = Prefs::default();
+        assert!(p.roots.is_empty());
+        assert_eq!(p.access(), AccessMode::Open);
+        assert!(p.permissions().read);
+        assert!(!p.permissions().upload, "read-only by default");
+    }
+
+    #[test]
+    fn a_password_closes_the_share() {
+        let p = Prefs { password: "1234".into(), ..Prefs::default() };
+        assert_eq!(p.access(), AccessMode::Password("1234".into()));
+    }
+
+    #[test]
+    fn roots_are_added_once_and_reset_clears_them() {
+        let mut p = Prefs::default();
+        p.add_root(PathBuf::from(r"D:\Media"));
+        p.add_root(PathBuf::from(r"d:\media"));
+        assert_eq!(p.roots.len(), 1, "Windows paths ignore case");
+        p.reset_roots();
+        assert!(p.roots.is_empty(), "back to every drive");
+    }
+
+    #[test]
+    fn prefs_round_trip_through_the_file() {
+        let dir = temp_dir("roundtrip");
+        let p = Prefs { port: 51234, roots: vec![PathBuf::from(r"D:\Media")], password: "pw".into(), read_only: false, show_hidden: true };
+        p.save(&dir).unwrap();
+        assert_eq!(Prefs::load(&dir), p);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

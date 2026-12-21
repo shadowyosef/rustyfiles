@@ -1,0 +1,50 @@
+[package]
+name = "share-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Vendored from Shadow Notch (D:\app\shadow-notch-rust\crates\modules\share-core)
+# so its full web page and API come to rustyfiles. Kept as close to the source as
+# possible: its dependencies are pinned here instead of a workspace, so bringing
+# a newer copy in is a folder copy (see FORK.md).
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+blake3 = "1"
+walkdir = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+mime_guess = "2"
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
+tar = "0.4"
+flate2 = "1"
+bzip2 = "0.5"
+xz2 = "0.1"
+sevenz-rust = "0.6"
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+    "ico",
+    "tiff",
+] }
+quick-xml = "0.37"
+qrcode = { version = "0.14", features = ["image"] }
+rcgen = "0.14.12"
+base64 = "0.23.1"
+mdns-sd = "0.23.1"
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }

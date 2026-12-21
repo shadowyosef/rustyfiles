@@ -1,35 +1,34 @@
-//! The two dialogs of the Services page, drawn in the app's own prompt:
-//! Web Share's settings (folder, port, sign-in, read-only) and the sign-in one
-//! device asks for. Each is a [`Body`] view of `prompt::show_form`, so the
-//! dialog around them (buttons, focus, Escape, glass) is the app's.
+//! The Web Share settings dialog, drawn in the app's own prompt: the shared
+//! folders, the port, the password (empty: open on the network), read-only and
+//! hidden files. It is a [`Body`] view of `prompt::show_form`, so the dialog
+//! around it (buttons, focus, Escape, glass) is the app's.
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
-use rf_services::ShareConfig;
-use rf_services::auth::hash_password;
 
 use crate::prompt::{self, Body};
 use crate::t;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
+
+use super::runtime::Prefs;
 
 /// The settings dialog's fields.
 pub struct SettingsForm {
-    root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
     port: Entity<InputState>,
-    username: Entity<InputState>,
-    /// Empty: the stored password stays.
+    /// Empty: the share is open (no password).
     password: Entity<InputState>,
     read_only: bool,
-    old_hash: String,
-    error: Option<String>,
+    show_hidden: bool,
     _pick: Option<Task<()>>,
 }
 
 impl SettingsForm {
-    pub fn new(config: &ShareConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(prefs: &Prefs, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |value: String, placeholder: String, masked: bool, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut s = InputState::new(window, cx).placeholder(placeholder).masked(masked);
@@ -38,19 +37,17 @@ impl SettingsForm {
             })
         };
         Self {
-            root: config.root.clone(),
-            port: input(config.shown_port().to_string(), String::new(), false, cx),
-            username: input(config.username.clone(), String::new(), false, cx),
-            password: input(String::new(), t!("Leave empty to keep the current password").to_string(), true, cx),
-            read_only: config.read_only,
-            old_hash: config.password_hash.clone(),
-            error: None,
+            roots: prefs.roots.clone(),
+            port: input(prefs.port.to_string(), String::new(), false, cx),
+            password: input(prefs.password.clone(), t!("Leave empty for an open share").to_string(), true, cx),
+            read_only: prefs.read_only,
+            show_hidden: prefs.show_hidden,
             _pick: None,
         }
     }
 
     pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        [&self.port, &self.username, &self.password].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        [&self.port, &self.password].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub fn enter(&mut self, first: bool, window: &mut Window, cx: &mut App) {
@@ -59,26 +56,19 @@ impl SettingsForm {
         window.focus(&handle, cx);
     }
 
-    /// The settings the fields make, or why they make none.
-    pub fn config(&self, cx: &App) -> Result<ShareConfig, String> {
+    /// The preferences the fields make, or why they make none.
+    pub fn values(&self, cx: &App) -> Result<Prefs, String> {
         let port: u16 = self.port.read(cx).value().trim().parse().map_err(|_| t!("The port must be a number between 1 and 65535").to_string())?;
         if port == 0 {
             return Err(t!("The port must be a number between 1 and 65535").to_string());
         }
-        let username = self.username.read(cx).value().trim().to_string();
-        if username.is_empty() {
-            return Err(t!("A user name is needed").to_string());
-        }
-        let typed = self.password.read(cx).value().to_string();
-        let password_hash = if typed.is_empty() {
-            if self.old_hash.is_empty() {
-                return Err(t!("A password is needed").to_string());
-            }
-            self.old_hash.clone()
-        } else {
-            hash_password(&typed).map_err(|e| e.to_string())?
-        };
-        Ok(ShareConfig { root: self.root.clone(), port, username, password_hash, read_only: self.read_only })
+        Ok(Prefs {
+            port,
+            roots: self.roots.clone(),
+            password: self.password.read(cx).value().to_string(),
+            read_only: self.read_only,
+            show_hidden: self.show_hidden,
+        })
     }
 
     fn pick_root(&mut self, cx: &mut Context<Self>) {
@@ -89,8 +79,9 @@ impl SettingsForm {
         self._pick = Some(cx.spawn(async move |this, cx| {
             let Ok(Some(path)) = rx.await else { return };
             let _ = this.update(cx, |form, cx| {
-                form.root = Some(path);
-                form.error = None;
+                if !form.roots.iter().any(|r| r.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())) {
+                    form.roots.push(path);
+                }
                 cx.notify();
             });
         }));
@@ -102,81 +93,77 @@ impl Render for SettingsForm {
         let p = Palette::for_window(window);
         let border = |focused: bool| if focused { p.accent } else { p.border };
         let focused = |i: &Entity<InputState>, cx: &App| i.read(cx).focus_handle(cx).is_focused(window);
-        let root_text = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_else(|| t!("No folder chosen").to_string());
+        let mut roots = v_flex().gap_1();
+        for (i, path) in self.roots.iter().enumerate() {
+            roots = roots.child(
+                h_flex()
+                    .id(("form-root", i))
+                    .h(px(30.))
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.hover)
+                    .child(Icon::new(L::Folder).size(px(14.)).text_color(p.text_secondary))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(path.display().to_string()))
+                    .child(remove_button(i, &p)),
+            );
+        }
+        if self.roots.is_empty() {
+            roots = roots.child(div().text_xs().text_color(p.text_secondary).child(t!("Whole computer: every drive.")));
+        }
         let read_only = self.read_only;
+        let show_hidden = self.show_hidden;
         v_flex()
             .gap_3()
             .child(field(
-                t!("Shared folder"),
-                h_flex()
+                t!("Shared folders"),
+                v_flex()
                     .gap_2()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(root_text))
-                    .child(crate::services::widgets::button("svc-root-pick", t!("Choose..."), false, &p).on_click(cx.listener(|this, _, _, cx| this.pick_root(cx)))),
+                    .child(roots)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(crate::services::widgets::button("form-root-add", t!("Add folder"), false, &p).on_click(cx.listener(|this, _, _, cx| this.pick_root(cx))))
+                            .child(
+                                crate::services::widgets::button("form-root-reset", t!("Reset"), false, &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.roots.clear();
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
                 &p,
             ))
             .child(field(t!("Port"), prompt::text_box(&self.port, false, None, border(focused(&self.port, cx)), &p), &p))
-            .child(field(t!("User name"), prompt::text_box(&self.username, false, None, border(focused(&self.username, cx)), &p), &p))
             .child(field(t!("Password"), prompt::text_box(&self.password, true, None, border(focused(&self.password, cx)), &p), &p))
             .child(
-                h_flex()
-                    .id("svc-read-only")
-                    .gap_2()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.read_only = !this.read_only;
-                        cx.notify();
-                    }))
-                    .child(check(read_only, &p))
-                    .child(div().text_sm().child(t!("Read-only (no uploads or changes)"))),
+                check_row("form-read-only", read_only, t!("Read-only (no uploads or changes)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.read_only = !this.read_only;
+                    cx.notify();
+                })),
             )
-            .children(self.error.clone().map(|e| div().text_xs().text_color(p.danger).child(e)))
+            .child(
+                check_row("form-hidden", show_hidden, t!("Show hidden files").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.show_hidden = !this.show_hidden;
+                    cx.notify();
+                })),
+            )
     }
 }
 
-/// The sign-in a device asks for.
-pub struct AuthForm {
-    username: Entity<InputState>,
-    password: Entity<InputState>,
-}
-
-impl AuthForm {
-    pub fn new(device: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut input = |placeholder: String, masked: bool, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
-        };
-        Self {
-            username: input(t!("User name").to_string(), false, cx),
-            password: input(format!("{} — {device}", t!("Password")), true, cx),
-        }
-    }
-
-    pub fn values(&self, cx: &App) -> (String, String) {
-        (self.username.read(cx).value().trim().to_string(), self.password.read(cx).value().to_string())
-    }
-
-    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
-        [&self.username, &self.password].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
-    }
-
-    pub fn enter(&mut self, first: bool, window: &mut Window, cx: &mut App) {
-        let target = if first { &self.username } else { &self.password };
-        let handle = target.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-    }
-}
-
-impl Render for AuthForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_window(window);
-        let border = |focused: bool| if focused { p.accent } else { p.border };
-        let focused = |i: &Entity<InputState>, cx: &App| i.read(cx).focus_handle(cx).is_focused(window);
-        v_flex()
-            .gap_3()
-            .child(field(t!("User name"), prompt::text_box(&self.username, false, None, border(focused(&self.username, cx)), &p), &p))
-            .child(field(t!("Password"), prompt::text_box(&self.password, true, None, border(focused(&self.password, cx)), &p), &p))
-    }
+/// The remove button of one row of the form's folder list.
+fn remove_button(i: usize, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(("form-root-x", i))
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_color(p.text_secondary)
+        .hover(|s| s.bg(p.pressed).text_color(p.text))
+        .child(Icon::new(L::X).size(px(12.)))
 }
 
 /// A labelled control.
@@ -184,18 +171,22 @@ fn field(label: impl Into<SharedString>, control: impl IntoElement, p: &Palette)
     v_flex().gap_1().child(div().text_xs().text_color(p.text_secondary).child(label.into())).child(control)
 }
 
-/// The check mark of a switch row.
-fn check(on: bool, p: &Palette) -> Div {
-    let d = div().size(px(16.)).flex_shrink_0().rounded(px(4.)).border_1().border_color(if on { p.accent } else { p.border });
-    if on {
-        d.bg(p.accent).flex().items_center().justify_center().child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+/// A row with a check box and its text.
+fn check_row(id: &'static str, on: bool, label: String, p: &Palette) -> Stateful<Div> {
+    let mark = div().size(px(16.)).flex_shrink_0().rounded(px(4.)).border_1().border_color(if on { p.accent } else { p.border });
+    let mark = if on {
+        mark.bg(p.accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
     } else {
-        d
-    }
+        mark
+    };
+    h_flex().id(id).gap_2().items_center().cursor_pointer().child(mark).child(div().text_sm().child(label))
 }
 
-/// Builds the [`Body`] `prompt::show_form` takes from a view of ours (the box
-/// is what `show_form` wants: it makes the body inside the dialog's window).
+/// Builds the [`Body`] `prompt::show_form` takes from a view of ours.
 pub fn body<V: Render + 'static>(
     form: Entity<V>,
     has_keys: impl Fn(&V, &Window, &App) -> bool + 'static,

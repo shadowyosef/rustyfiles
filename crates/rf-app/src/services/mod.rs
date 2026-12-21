@@ -1,18 +1,19 @@
 //! Services: the section of the sidebar with the app's own local services in
-//! it, and Web Share (`Location::Service("web-share")`), a small file server for
-//! the other devices on the network.
+//! it. Web Share (`Location::Service("web-share")`) is Shadow Notch's
+//! `share-core` engine (vendored in `crates/share-core`) with a GPUI page here.
 //!
-//! The network side is its own crate (`rf-services`); this one draws it:
-//! - `runtime`: the server and discovery in a global, so they outlive the page
+//! - `runtime`: the server and its preferences, in a process-wide static
 //! - `view`: the page (`ServicesView`), shown by `FolderView`
-//! - `header`, `devices`, `remote`: its parts
-//! - `forms`: the settings and sign-in dialogs (in the app's prompt)
+//! - `header`, `share_page`: its parts
+//! - `forms`: the settings dialog (in the app's prompt)
+//! - `qr`: the QR code of the share address
+//! - `widgets`: the small pieces it draws with
 
-pub mod devices;
 pub mod forms;
 pub mod header;
-pub mod remote;
+pub mod qr;
 pub mod runtime;
+pub mod share_page;
 pub mod view;
 pub mod widgets;
 

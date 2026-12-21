@@ -26,7 +26,8 @@ rf-dialog = { path = "../rf-dialog" }
 rf-archive.workspace = true
 rf-convert.workspace = true
 rf-nearby.workspace = true
-rf-services.workspace = true
+share-core = { path = "../share-core" }
+qrcode = "0.14"
 rf-player.workspace = true
 rustdecoder.workspace = true
 gpui-kit.workspace = true
