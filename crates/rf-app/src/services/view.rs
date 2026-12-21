@@ -41,6 +41,9 @@ pub struct ServicesView {
     seen_pending: Option<link_runtime::Pending>,
     seen_trusted: usize,
     seen_peers: usize,
+    seen_nearby: usize,
+    /// The last screen or camera frame a device sent.
+    pub(super) last_frame: Option<Arc<RenderImage>>,
     /// Put a text that arrives over Link into the clipboard (off by default).
     pub(super) share_clipboard: bool,
     /// The device being browsed from inside the app, and the sign-ins of this run.
@@ -59,6 +62,7 @@ impl ServicesView {
         let seen_pending = link.pending();
         let seen_trusted = link.trusted().len();
         let seen_peers = link.peers().len();
+        let seen_nearby = link.nearby().len();
         // A pairing request comes from the listener thread (not from a click), so the page
         // looks again a few times a second while it exists, and draws only when something changed.
         let watch = cx.spawn(async move |this, cx| loop {
@@ -85,10 +89,16 @@ impl ServicesView {
                 let pending = v.link.pending();
                 let trusted = v.link.trusted().len();
                 let peers = v.link.peers().len();
-                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers {
+                let nearby = v.link.nearby().len();
+                if let Some(frame) = v.link.take_frame() {
+                    v.last_frame = Some(frame);
+                    changed = true;
+                }
+                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers || nearby != v.seen_nearby {
                     v.seen_pending = pending;
                     v.seen_trusted = trusted;
                     v.seen_peers = peers;
+                    v.seen_nearby = nearby;
                     v.ensure_link_qr();
                     changed = true;
                 }
@@ -116,6 +126,8 @@ impl ServicesView {
             seen_pending,
             seen_trusted,
             seen_peers,
+            seen_nearby,
+            last_frame: None,
             share_clipboard: false,
             remote: None,
             share_sessions: HashMap::new(),
@@ -448,6 +460,51 @@ impl ServicesView {
     pub(super) fn toggle_share_clipboard(&mut self, cx: &mut Context<Self>) {
         self.share_clipboard = !self.share_clipboard;
         cx.notify();
+    }
+
+    /// Puts the last screen or camera frame away.
+    pub(super) fn clear_frame(&mut self, cx: &mut Context<Self>) {
+        self.last_frame = None;
+        cx.notify();
+    }
+
+    /// Asks for the code a nearby device shows, then pairs with it.
+    pub(super) fn pair_nearby(&mut self, host: String, port: u16, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            format!("{}: {name}", t!("Pair")),
+            Some(t!("Enter the six digits shown on the other device.").to_string()),
+            Some((String::new(), "123456".to_string())),
+            vec![
+                Button::new(t!("Pair"), Kind::Primary, move |text, _, cx| {
+                    let code = text.unwrap_or_default().trim().to_string();
+                    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(t!("The code is six digits").to_string());
+                    }
+                    let (host, code) = (host.clone(), code.clone());
+                    let _ = me.update(cx, |v, cx| v.pair_nearby_run(host, port, code, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn pair_nearby_run(&mut self, host: String, port: u16, code: String, cx: &mut Context<Self>) {
+        let link = self.link.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { link.pair_with(&host, port, &code) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(()) => v.notice = Some(t!("Paired").to_string()),
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The root the remote browser is on (the breadcrumb's first crumb).

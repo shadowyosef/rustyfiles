@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine as _;
+use gpui_kit::RenderImage;
 use notch_link::peer::Peer;
 use notch_link_proto::{Capability, DeviceInfo, Message, PROTOCOL_VERSION, Platform};
 
@@ -48,6 +49,8 @@ impl Connected {
 struct Inner {
     peers: Mutex<Vec<Connected>>,
     inbox: Mutex<VecDeque<Incoming>>,
+    /// The last screen or camera frame (replaced, never queued: only the newest matters).
+    frame: Mutex<Option<Arc<RenderImage>>>,
     save_dir: PathBuf,
 }
 
@@ -64,7 +67,7 @@ const CHUNK: usize = 32 * 1024;
 impl Channels {
     /// `save_dir`: where files from the other devices are written.
     pub fn new(save_dir: PathBuf) -> Self {
-        Self(Arc::new(Inner { peers: Mutex::new(Vec::new()), inbox: Mutex::new(VecDeque::new()), save_dir }))
+        Self(Arc::new(Inner { peers: Mutex::new(Vec::new()), inbox: Mutex::new(VecDeque::new()), frame: Mutex::new(None), save_dir }))
     }
 
     /// Registers a paired peer and starts reading it on its own thread.
@@ -109,6 +112,11 @@ impl Channels {
         lock(&self.0.inbox).drain(..).collect()
     }
 
+    /// The newest screen or camera frame, once.
+    pub fn take_frame(&self) -> Option<Arc<RenderImage>> {
+        lock(&self.0.frame).take()
+    }
+
     /// Sends `path` to every connected device (offer, chunks, done). Blocking:
     /// the page runs it on a background thread.
     pub fn send_file(&self, path: &Path) -> Result<usize, String> {
@@ -147,6 +155,13 @@ impl Channels {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A base64 JPEG (a screen or camera frame) as the app's image.
+fn frame(jpeg: &str) -> Option<Arc<RenderImage>> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(jpeg.as_bytes()).ok()?;
+    let picture = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
 fn push(inner: &Inner, item: Incoming) {
@@ -204,6 +219,17 @@ fn dispatch(peer: Arc<Mutex<Peer>>, stop: Arc<AtomicBool>, inner: Arc<Inner>) {
                 &inner,
                 Incoming::Notice(format!("{title} — {artist} ({})", if playing { "playing" } else { "paused" })),
             ),
+            Some(Message::ScreenFrame { jpeg }) | Some(Message::CameraFrame { jpeg }) => {
+                if let Some(picture) = frame(&jpeg) {
+                    *lock(&inner.frame) = Some(picture);
+                }
+            }
+            Some(Message::CallAction { number, action }) => push(&inner, Incoming::Notice(format!("{number} ({action:?})"))),
+            Some(Message::Sms { number, text }) => push(&inner, Incoming::Notice(format!("{number}: {text}"))),
+            Some(Message::ModuleSync { module, kind, payload }) => {
+                let short: String = payload.to_string().chars().take(120).collect();
+                push(&inner, Incoming::Notice(format!("{module} · {kind}: {short}")));
+            }
             Some(Message::FileOffer { name, .. }) => {
                 let path = unique(&inner.save_dir.join(safe_name(&name)));
                 match std::fs::File::create(&path) {

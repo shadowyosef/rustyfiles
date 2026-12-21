@@ -90,6 +90,39 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    let nearby = view.link.nearby();
+    let mut near = v_flex().gap_1();
+    if nearby.is_empty() {
+        near = near.child(widgets::empty_state(t!("No devices nearby yet. The other device announces itself while Link runs."), p));
+    }
+    for (i, device) in nearby.into_iter().enumerate() {
+        let (host, port, name) = (device.host.clone(), device.port, device.name.clone());
+        near = near.child(widgets::list_row(
+            ("link-nearby", i),
+            L::Wifi,
+            device.name.clone(),
+            Some(format!("{}:{} · {}", device.host, device.port, device.platform)),
+            Some(
+                widgets::button(("link-nearby-pair", i), t!("Pair"), false, p)
+                    .on_click(cx.listener(move |v, _, window, cx| v.pair_nearby(host.clone(), port, name.clone(), window, cx)))
+                    .into_any_element(),
+            ),
+            p,
+        ));
+    }
+    body = body.child(card(L::Wifi, t!("Nearby devices").to_string(), near.into_any_element(), p));
+    if let Some(frame) = view.last_frame.clone() {
+        body = body.child(card(
+            L::Monitor,
+            t!("Screen from the device").to_string(),
+            v_flex()
+                .gap_2()
+                .child(div().rounded(theme::RADIUS_SM).overflow_hidden().max_h(px(300.)).child(img(frame).w_full().object_fit(ObjectFit::Contain)))
+                .child(widgets::button("link-frame-clear", t!("Hide"), false, p).on_click(cx.listener(|v, _, _, cx| v.clear_frame(cx))))
+                .into_any_element(),
+            p,
+        ));
+    }
     let peers = view.link.peers();
     let mut connected = v_flex().gap_1();
     if peers.is_empty() {

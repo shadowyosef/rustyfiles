@@ -7,12 +7,13 @@
 //! paired session (files, clipboard, notes...) are a later step: this keeps the
 //! pairing itself working, with start/stop from the page.
 
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use notch_link::discovery::{self, Beacon};
 use notch_link::identity::Identity;
 use notch_link::pairing;
 use notch_link::peer::Peer;
@@ -37,6 +38,15 @@ pub struct TrustedDevice {
     pub name: String,
     pub platform: String,
     pub key: String,
+}
+
+/// A device announcing itself on the network (UDP beacon), before pairing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nearby {
+    pub name: String,
+    pub platform: String,
+    pub host: String,
+    pub port: u16,
 }
 
 #[derive(Clone)]
@@ -69,6 +79,10 @@ struct Inner {
     running: bool,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The UDP beacon: what answers on the network, and what it heard.
+    nearby: Arc<Mutex<Vec<Nearby>>>,
+    beacon_stop: Option<Arc<AtomicBool>>,
+    beacon_thread: Option<std::thread::JoinHandle<()>>,
     error: Option<String>,
 }
 
@@ -85,6 +99,9 @@ pub fn runtime() -> &'static LinkRuntime {
         running: false,
         stop: Arc::new(AtomicBool::new(false)),
         thread: None,
+        nearby: Arc::new(Mutex::new(Vec::new())),
+        beacon_stop: None,
+        beacon_thread: None,
         error: None,
     }))))
 }
@@ -165,6 +182,11 @@ impl LinkRuntime {
         self.channels().take_inbox()
     }
 
+    /// The newest screen or camera frame, once.
+    pub fn take_frame(&self) -> Option<Arc<gpui_kit::RenderImage>> {
+        self.channels().take_frame()
+    }
+
     /// Sends a text to every connected device; how many took it.
     pub fn send_clipboard(&self, text: &str) -> usize {
         self.channels().broadcast(&notch_link_proto::Message::Clipboard { text: text.to_string(), sensitive: false })
@@ -202,6 +224,21 @@ impl LinkRuntime {
             .name("rf-link-listen".into())
             .spawn(move || listen(listener, identity, shared, stop_thread))
             .map_err(|e| e.to_string())?;
+        // The UDP beacon: this device announces itself and hears the others. The QR
+        // pairs without it; the nearby list uses it.
+        if let (Some(announcer), Some(udp)) = (discovery::announcer(), discovery::listener(discovery::DISCOVERY_PORT)) {
+            let _ = udp.set_read_timeout(Some(Duration::from_millis(500)));
+            let beacon = Beacon { name: our_device().name, port: LINK_PORT, platform: "windows".into() };
+            let beacon_stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = beacon_stop.clone();
+            let nearby = inner.nearby.clone();
+            if let Ok(thread) = std::thread::Builder::new().name("rf-link-beacon".into()).spawn(move || beacon_loop(announcer, udp, beacon, stop_thread, nearby)) {
+                inner.beacon_stop = Some(beacon_stop);
+                inner.beacon_thread = Some(thread);
+            }
+        } else {
+            log::warn!("link: no UDP socket for the beacon");
+        }
         inner.running = true;
         inner.error = None;
         inner.stop = stop;
@@ -211,15 +248,55 @@ impl LinkRuntime {
 
     /// Stops listening (a pairing in progress ends by itself).
     pub fn stop(&self) {
-        let (stop, thread) = {
+        let (stop, thread, beacon_stop, beacon_thread) = {
             let mut inner = self.lock();
             inner.running = false;
-            (inner.stop.clone(), inner.thread.take())
+            (inner.stop.clone(), inner.thread.take(), inner.beacon_stop.take(), inner.beacon_thread.take())
         };
         stop.store(true, Ordering::Relaxed);
+        if let Some(beacon_stop) = beacon_stop {
+            beacon_stop.store(true, Ordering::Relaxed);
+        }
         if let Some(thread) = thread {
             let _ = thread.join();
         }
+        if let Some(thread) = beacon_thread {
+            let _ = thread.join();
+        }
+        let nearby = self.lock().nearby.clone();
+        nearby.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The devices heard on the network (UDP beacon), this one left out.
+    pub fn nearby(&self) -> Vec<Nearby> {
+        let nearby = self.lock().nearby.clone();
+        let mut list = nearby.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        list.sort_by_key(|d| d.name.to_lowercase());
+        list
+    }
+
+    /// Pairs with a nearby device using the code it shows (it approves there).
+    pub fn pair_with(&self, host: &str, port: u16, code: &str) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("start Link first".into());
+        }
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("the code is six digits".into());
+        }
+        let addr: SocketAddr = format!("{host}:{port}").parse().map_err(|_| "bad address".to_string())?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        let identity = Identity::load_or_create();
+        let paired = pairing::request(&mut stream, &identity, code, our_device())?;
+        let notch_link::pairing::Paired { peer: device, peer_key, session } = paired;
+        {
+            let inner = self.lock();
+            let mut trusted = Shared::lock(&inner.shared.trusted);
+            trusted.add(&device.name, &platform_name(&device.platform), peer_key);
+            trusted.save();
+        }
+        let peer = Peer::from_session(stream, session).map_err(|e| e.to_string())?;
+        self.channels().add(peer, device);
+        Ok(())
     }
 }
 
@@ -234,6 +311,27 @@ fn listen(listener: TcpListener, identity: Identity, shared: Shared, stop: Arc<A
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
             Err(_) => break,
+        }
+    }
+}
+
+/// Announces this device every two seconds and keeps what answered.
+fn beacon_loop(announcer: UdpSocket, listener: UdpSocket, me: Beacon, stop: Arc<AtomicBool>, nearby: Arc<Mutex<Vec<Nearby>>>) {
+    let mut last = Instant::now() - Duration::from_secs(10);
+    while !stop.load(Ordering::Relaxed) {
+        if last.elapsed() >= Duration::from_secs(2) {
+            discovery::broadcast(&announcer, &me);
+            last = Instant::now();
+        }
+        if let Some((beacon, from)) = discovery::receive(&listener) {
+            if beacon.name == me.name && beacon.port == me.port {
+                continue;
+            }
+            let row = Nearby { name: beacon.name, platform: beacon.platform, host: from.ip().to_string(), port: beacon.port };
+            let mut list = nearby.lock().unwrap_or_else(|e| e.into_inner());
+            if !list.contains(&row) {
+                list.push(row);
+            }
         }
     }
 }

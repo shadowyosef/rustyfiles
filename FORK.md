@@ -70,6 +70,9 @@ expected: the other 48 languages fall back to English.
 - `notch-link`'s `transport::tests::pairing_through_the_relay` is timing-flaky
   when the whole suite runs in parallel (it passes alone): it is the vendored
   test, not changed here.
+- Link carries pairing, clipboard, files, screen / camera frames and notices
+  (media, calls, SMS, module sync are shown, not acted on). Input control is
+  not there.
 
 ## Updating from upstream
 
