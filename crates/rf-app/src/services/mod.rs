@@ -22,6 +22,9 @@ pub mod runtime;
 pub mod share_client;
 pub mod share_page;
 pub mod sync;
+pub mod system_forms;
+pub mod system_page;
+pub mod system_runtime;
 pub mod view;
 pub mod widgets;
 

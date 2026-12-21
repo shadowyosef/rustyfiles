@@ -22,6 +22,8 @@ crates/share-core/           Shadow Notch's Web Share engine, vendored whole
 crates/notch-link/           Shadow Notch's Link protocol, vendored
 crates/notch-link-proto/     its wire types
 crates/notch-relay/          the relay that pairs two peers by room
+crates/rf-sysmon/            the System monitor (CPU, RAM, disks, network, quota),
+                             headless and portable (no GPUI)
 crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
   link_runtime.rs            Link's identity, listener, code and trusted devices
@@ -31,6 +33,9 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   share_client.rs            browsing another device's server (login, roots, list, download, upload)
   remote_page.rs             that device's folders drawn inside the app
   sync.rs                    folder sync: the setup, the plan (pure, tested) and the run
+  system_runtime.rs          the monitor, its preferences (system.toml) and the quota in a static
+  system_page.rs             the System page (metrics in the user's order)
+  system_forms.rs            the System settings dialog
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
   link_channels.rs           connected devices: clipboard, files in and out, notices
   input.rs                   the pointer / keyboard a linked device sends (off by default)
@@ -49,7 +54,7 @@ Keep this list exact: every rebase reads it.
 | File | What is ours |
 |---|---|
 | `Cargo.toml` | `crates/rf-services` in `members`, and the workspace dependency |
-| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto` and `qrcode` |
+| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto`, `rf-sysmon` and `qrcode` |
 | `crates/rf-app/src/lib.rs` | `mod services;` |
 | `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
@@ -80,6 +85,8 @@ expected: the other 48 languages fall back to English.
 
 ## What is not there yet
 
+- The System service's taskbar surfaces (a tray icon, a floating widget, the Dock):
+  its settings and page are there, the four places are the next step.
 - Opening an HTTPS share inside the app: the self-signed certificate is not
   trusted by the HTTP client. Use the browser, or map a drive.
 - Mapping a drive over HTTPS: Windows WebDAV and the self-signed certificate.

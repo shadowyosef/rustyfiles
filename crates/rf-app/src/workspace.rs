@@ -8951,6 +8951,19 @@ impl Workspace {
                 cx,
                 &[],
             ));
+            col = col.child(self.sidebar_item(
+                "sb-system".into(),
+                L::ChartPie,
+                p.accent,
+                t!("System").into(),
+                Location::Service("system".into()),
+                matches!(&cur, Location::Service(id) if id == "system"),
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ));
         }
         // SN-END services
         // the folder tree stands right under the pinned folders, above the drives and the tags (the

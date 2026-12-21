@@ -140,6 +140,7 @@ impl Location {
             Location::Downloads => "HyperDownload".into(),
             Location::Service(id) if id == "web-share" => "Web Share".into(),
             Location::Service(id) if id == "link" => "Link".into(),
+            Location::Service(id) if id == "system" => "System".into(),
             Location::Service(id) => id.clone(),
             Location::Path(p) => display_name(p),
         }

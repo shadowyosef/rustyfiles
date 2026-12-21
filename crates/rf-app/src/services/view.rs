@@ -20,7 +20,7 @@ use crate::theme::Palette;
 use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
-use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync};
+use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms, system_page, system_runtime};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -55,6 +55,9 @@ pub struct ServicesView {
     /// The folder syncs set up (sync.toml), and the one running now.
     pub(super) sync_setups: Vec<sync::SyncSetup>,
     pub(super) syncing: Option<String>,
+    /// The System service: its runtime and the reading the page draws.
+    pub(super) system: system_runtime::SystemRuntime,
+    pub(super) system_snap: rf_sysmon::Snapshot,
     _watch: Task<()>,
 }
 
@@ -99,6 +102,13 @@ impl ServicesView {
                 let peers = v.link.peers().len();
                 let nearby = v.link.nearby().len();
                 let approvals = v.runtime.pending_devices().len();
+                if v.service == "system" {
+                    let snap = v.system.sample();
+                    if snap != v.system_snap {
+                        v.system_snap = snap;
+                        changed = true;
+                    }
+                }
                 if let Some(frame) = v.link.take_frame() {
                     v.last_frame = Some(frame);
                     changed = true;
@@ -145,6 +155,8 @@ impl ServicesView {
             share_sessions: HashMap::new(),
             sync_setups: sync::load_setups(),
             syncing: None,
+            system: system_runtime::runtime().clone(),
+            system_snap: system_runtime::runtime().snapshot(),
             _watch: watch,
         };
         view.ensure_qr();
@@ -160,6 +172,7 @@ impl ServicesView {
         match id {
             "web-share" => t!("Web Share").to_string(),
             "link" => t!("Link").to_string(),
+            "system" => t!("System").to_string(),
             other => other.to_string(),
         }
     }
@@ -779,6 +792,38 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// The System service's settings dialog.
+    pub(super) fn open_system_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = self.system.prefs();
+        let interfaces = self.system.interfaces();
+        let form = cx.new(|cx| system_forms::SystemForm::new(&prefs, interfaces, window, cx));
+        let body = system_forms::body(
+            form.clone(),
+            |f, window, cx| f.has_keys(window, cx),
+            |f, first, window, cx| f.enter(first, window, cx),
+        );
+        let runtime = self.system.clone();
+        let me = cx.entity().downgrade();
+        let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
+            let prefs = form.read(cx).values(cx)?;
+            runtime.save_prefs(prefs).map_err(|e| e.to_string())?;
+            let _ = me.update(cx, |v, cx| {
+                v.notice = Some(t!("Settings saved").to_string());
+                v.error = None;
+                cx.notify();
+            });
+            Ok(())
+        });
+        prompt::show_form(t!("System settings"), None, body, vec![save, Button::cancel()], window, cx);
+    }
+
+    /// Starts the month's quota counters over.
+    pub(super) fn reset_system_usage(&mut self, cx: &mut Context<Self>) {
+        self.system.reset_usage();
+        self.notice = Some(t!("Quota reset").to_string());
+        cx.notify();
+    }
+
     /// The root the remote browser is on (the breadcrumb's first crumb).
     pub(super) fn remote_root(&self) -> String {
         self.remote.as_ref().map(|s| s.root.clone()).unwrap_or_default()
@@ -1105,6 +1150,7 @@ impl Render for ServicesView {
                 self.ensure_link_qr();
                 link_page::render(self, &p, cx)
             }
+            "system" => system_page::render(self, &p, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };
