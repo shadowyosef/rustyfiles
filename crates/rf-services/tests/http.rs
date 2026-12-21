@@ -187,3 +187,15 @@ fn a_write_out_of_the_root_is_forbidden() {
     assert_eq!(resp.status().as_u16(), 403);
     assert!(!f.root.parent().unwrap().join("outside.txt").exists());
 }
+
+#[test]
+fn the_client_uploads_and_lists_it() {
+    let f = fixture_with("client-upload", false);
+    let client = rf_services::client::RemoteClient::new(f.base.clone()).with_auth("user", "secret");
+    let src = f.root.join("local.txt");
+    std::fs::write(&src, b"sent from the app").unwrap();
+    let target = client.upload("sub", &src).unwrap();
+    assert_eq!(target, "sub/local.txt");
+    assert_eq!(std::fs::read(f.root.join("sub").join("local.txt")).unwrap(), b"sent from the app");
+    assert!(client.list("sub").unwrap().iter().any(|e| e.name == "local.txt"));
+}

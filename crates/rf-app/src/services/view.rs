@@ -256,6 +256,32 @@ impl ServicesView {
         .detach();
     }
 
+    /// Asks for one file and sends it into the folder open on the device.
+    pub(super) fn upload(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.remote.as_ref() else { return };
+        let (client, dir) = (session.client.clone(), session.path.clone());
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to upload"), rf_win::dialogs::Pick::File { filters: &[] }));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(file)) = rx.await else { return };
+            let result = cx.background_executor().spawn(async move { client.upload(&dir, &file) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(path) => {
+                        v.notice = Some(t!("Uploaded to {path}").replace("{path}", &path));
+                        v.error = None;
+                    }
+                    Err(e) => v.error = Some(e.to_string()),
+                }
+                v.load_remote(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Back to the devices list (and forget the sign-in of that device).
     pub(super) fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.remote {

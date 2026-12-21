@@ -99,6 +99,26 @@ impl RemoteClient {
         Ok(full)
     }
 
+    /// Uploads a local file into the device's folder `dir` (writable servers
+    /// only). Returns the path it was written at, on the device.
+    pub fn upload(&self, dir: &str, file: &Path) -> Result<String, ShareError> {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let target = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let body = std::fs::File::open(file)?;
+        let url = format!("{}/api/upload?path={}", self.base, encode(&target));
+        let mut req = self.agent.put(&url).header("X-RustyFiles", "1");
+        if let Some((user, pw)) = &self.auth {
+            req = req.header("Authorization", basic_header(user, pw));
+        }
+        let resp = req.send(body).map_err(|e| ShareError::Other(e.to_string()))?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(target),
+            401 => Err(ShareError::Other("wrong user name or password".into())),
+            403 => Err(ShareError::Other("the device does not allow changes".into())),
+            code => Err(ShareError::Other(format!("the device answered HTTP {code}"))),
+        }
+    }
+
     fn get(&self, uri: &str) -> Result<ureq::Body, ShareError> {
         let url = format!("{}{}", self.base, uri);
         let mut req = self.agent.get(&url);

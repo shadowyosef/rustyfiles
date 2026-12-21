@@ -38,6 +38,13 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             )
             .child(widgets::button("svc-remote-signout", t!("Sign out"), false, p).on_click(cx.listener(|v, _, _, cx| v.sign_out(cx)))),
     );
+    if !device.read_only {
+        col = col.child(
+            h_flex().px_1().pb_2().gap_2().items_center().child(
+                widgets::button("svc-remote-upload", t!("Upload"), false, p).on_click(cx.listener(|v, _, _, cx| v.upload(cx))),
+            ),
+        );
+    }
 
     // The breadcrumb: / then one part per click.
     let mut crumbs = h_flex().gap_1().items_center().flex_wrap().px_1().pb_2();
