@@ -2,6 +2,9 @@
 //! counted, and which metrics show, in which order. It is a `Body` view of
 //! `prompt::show_form`, like Web Share's settings.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
@@ -194,19 +197,18 @@ fn check(on: bool, p: &Palette) -> Div {
     }
 }
 
-/// The [`Body`] `prompt::show_form` takes from a view of ours.
-pub fn body<V: Render + 'static>(
-    form: Entity<V>,
-    has_keys: impl Fn(&V, &Window, &App) -> bool + 'static,
-    enter: impl Fn(&mut V, bool, &mut Window, &mut App) + 'static,
-) -> crate::prompt::MakeBody {
-    Box::new(move |_submit, _window, _cx| {
+/// The [`Body`] `prompt::show_form` takes: the form is made inside the dialog's
+/// own window (its text boxes belong there) and handed back through `slot`.
+pub fn body(prefs: Prefs, interfaces: Vec<String>, slot: Rc<RefCell<Option<Entity<SystemForm>>>>) -> crate::prompt::MakeBody {
+    Box::new(move |_submit, window, cx| {
+        let form = cx.new(|cx| SystemForm::new(&prefs, interfaces.clone(), window, cx));
+        *slot.borrow_mut() = Some(form.clone());
         let keys_form = form.clone();
         let enter_form = form.clone();
-        let keys: std::rc::Rc<dyn Fn(&Window, &App) -> bool> = std::rc::Rc::new(move |window, cx| has_keys(keys_form.read(cx), window, cx));
-        let enter: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)> = std::rc::Rc::new(move |first, window, cx| {
-            let _ = enter_form.update(cx, |v, cx| enter(v, first, window, cx));
+        let keys: Rc<dyn Fn(&Window, &App) -> bool> = Rc::new(move |window, cx| keys_form.read(cx).has_keys(window, cx));
+        let enter: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |first, window, cx| {
+            let _ = enter_form.update(cx, |f, cx| f.enter(first, window, cx));
         });
-        Body { view: form.clone().into(), has_keys: keys, enter }
+        Body { view: form.into(), has_keys: keys, enter }
     })
 }

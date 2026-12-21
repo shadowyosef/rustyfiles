@@ -253,15 +253,12 @@ impl ServicesView {
 
     /// The settings dialog (the app's own prompt, with our form in it).
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| forms::SettingsForm::new(&self.prefs, window, cx));
-        let body = forms::body(
-            form.clone(),
-            |f, window, cx| f.has_keys(window, cx),
-            |f, first, window, cx| f.enter(first, window, cx),
-        );
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let body = forms::body(self.prefs.clone(), slot.clone());
         let runtime = self.runtime.clone();
         let me = cx.entity().downgrade();
         let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
+            let Some(form) = slot.borrow().clone() else { return Ok(()) };
             let prefs = form.read(cx).values(cx)?;
             runtime.save_prefs(prefs).map_err(|e| e.to_string())?;
             let _ = me.update(cx, |v, cx| {
@@ -801,15 +798,12 @@ impl ServicesView {
     pub(super) fn open_system_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = self.system.prefs();
         let interfaces = self.system.interfaces();
-        let form = cx.new(|cx| system_forms::SystemForm::new(&prefs, interfaces, window, cx));
-        let body = system_forms::body(
-            form.clone(),
-            |f, window, cx| f.has_keys(window, cx),
-            |f, first, window, cx| f.enter(first, window, cx),
-        );
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let body = system_forms::body(prefs, interfaces, slot.clone());
         let runtime = self.system.clone();
         let me = cx.entity().downgrade();
         let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
+            let Some(form) = slot.borrow().clone() else { return Ok(()) };
             let prefs = form.read(cx).values(cx)?;
             runtime.save_prefs(prefs).map_err(|e| e.to_string())?;
             let _ = me.update(cx, |v, cx| {

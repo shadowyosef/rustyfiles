@@ -3,7 +3,9 @@
 //! hidden files. It is a [`Body`] view of `prompt::show_form`, so the dialog
 //! around it (buttons, focus, Escape, glass) is the app's.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::InputState;
@@ -255,19 +257,19 @@ fn check_row(id: &'static str, on: bool, label: String, p: &Palette) -> Stateful
     h_flex().id(id).gap_2().items_center().cursor_pointer().child(mark).child(div().text_sm().child(label))
 }
 
-/// Builds the [`Body`] `prompt::show_form` takes from a view of ours.
-pub fn body<V: Render + 'static>(
-    form: Entity<V>,
-    has_keys: impl Fn(&V, &Window, &App) -> bool + 'static,
-    enter: impl Fn(&mut V, bool, &mut Window, &mut App) + 'static,
-) -> crate::prompt::MakeBody {
-    Box::new(move |_submit, _window, _cx| {
+/// Builds the [`Body`] `prompt::show_form` takes: the form is made inside the
+/// dialog's own window (its text boxes belong there, not to the page's window)
+/// and handed back through `slot` for the dialog's buttons.
+pub fn body(prefs: Prefs, slot: Rc<RefCell<Option<Entity<SettingsForm>>>>) -> crate::prompt::MakeBody {
+    Box::new(move |_submit, window, cx| {
+        let form = cx.new(|cx| SettingsForm::new(&prefs, window, cx));
+        *slot.borrow_mut() = Some(form.clone());
         let keys_form = form.clone();
         let enter_form = form.clone();
-        let keys: std::rc::Rc<dyn Fn(&Window, &App) -> bool> = std::rc::Rc::new(move |window, cx| has_keys(keys_form.read(cx), window, cx));
-        let enter: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)> = std::rc::Rc::new(move |first, window, cx| {
-            let _ = enter_form.update(cx, |v, cx| enter(v, first, window, cx));
+        let keys: Rc<dyn Fn(&Window, &App) -> bool> = Rc::new(move |window, cx| keys_form.read(cx).has_keys(window, cx));
+        let enter: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |first, window, cx| {
+            let _ = enter_form.update(cx, |f, cx| f.enter(first, window, cx));
         });
-        Body { view: form.clone().into(), has_keys: keys, enter }
+        Body { view: form.into(), has_keys: keys, enter }
     })
 }
