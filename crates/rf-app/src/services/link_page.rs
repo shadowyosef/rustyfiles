@@ -1,0 +1,136 @@
+//! The Link service page: start/stop, the six-digit pairing code with its QR,
+//! the device waiting for approval, and the trusted devices kept after pairing.
+//! The protocol lives in `link_runtime` (Shadow Notch's `notch_link`).
+
+use gpui_kit::assets::IconName as L;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::*;
+
+use crate::t;
+use crate::theme::{self, Palette};
+
+use super::view::ServicesView;
+use super::widgets;
+
+pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let running = view.link.is_running();
+    let mut body = v_flex().id("svc-link").flex_1().min_h_0().overflow_y_scroll().px_5().py_4().gap_2();
+    body = body.child(
+        h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(p.accent.opacity(0.14))
+                    .child(Icon::new(L::Wifi).size(px(16.)).text_color(p.accent)),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Link")))
+                    .child(div().text_xs().text_color(p.text_secondary).truncate().child(t!("Pair devices with rustyfiles"))),
+            )
+            .child(div().flex_1())
+            .child(widgets::status(running, p))
+            .child(
+                widgets::button("link-toggle", if running { t!("Stop Link") } else { t!("Start Link") }, !running, p)
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_link(cx))),
+            ),
+    );
+    if let Some(error) = view.link.error() {
+        body = body.child(div().text_xs().text_color(p.danger).child(error));
+    }
+    if !running {
+        body = body.child(widgets::empty_state(t!("Link is stopped. Start it to pair a device."), p));
+        return body.into_any_element();
+    }
+    if let Some(pending) = view.link.pending() {
+        body = body.child(card(
+            L::ShieldCheck,
+            t!("A device wants to pair").to_string(),
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(Icon::new(L::Monitor).size(px(22.)).text_color(p.accent))
+                .child(v_flex().min_w_0().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(pending.name.clone())).child(div().text_xs().text_color(p.text_secondary).child(pending.platform.clone())))
+                .child(div().flex_1())
+                .child(widgets::button("link-approve", t!("Approve"), true, p).on_click(cx.listener(|v, _, _, cx| v.approve_link(true, cx))))
+                .child(widgets::button("link-reject", t!("Reject"), false, p).on_click(cx.listener(|v, _, _, cx| v.approve_link(false, cx))))
+                .into_any_element(),
+            p,
+        ));
+    }
+    let code = view.link.code();
+    let qr = view.link_qr.clone();
+    body = body.child(card(
+        L::Wifi,
+        t!("Pairing code").to_string(),
+        h_flex()
+            .gap_5()
+            .items_start()
+            .children(qr.map(|qr| div().p_2().rounded(theme::RADIUS_SM).bg(gpui_kit::rgb(0xff_ff_ff)).flex_shrink_0().child(img(qr).size(px(148.)))))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(code))
+                    .child(div().text_xs().text_color(p.text_secondary).child(t!("Scan this code with the Shadow Notch app on your phone.")))
+                    .child(
+                        h_flex().gap_2().child(
+                            widgets::button("link-new-code", t!("New code"), false, p).on_click(cx.listener(|v, _, _, cx| v.new_link_code(cx))),
+                        ),
+                    ),
+            )
+            .into_any_element(),
+        p,
+    ));
+    let trusted = view.link.trusted();
+    let mut list = v_flex().gap_1();
+    if trusted.is_empty() {
+        list = list.child(widgets::empty_state(t!("No trusted devices yet."), p));
+    }
+    for (i, device) in trusted.into_iter().enumerate() {
+        let key = device.key.clone();
+        list = list.child(
+            widgets::list_row(
+                ("link-device", i),
+                L::Monitor,
+                device.name.clone(),
+                Some(device.platform.clone()),
+                Some(
+                    widgets::icon_button(("link-device-x", i), L::X, "Remove", p)
+                        .on_click(cx.listener(move |v, _, _, cx| v.remove_trusted(&key, cx)))
+                        .into_any_element(),
+                ),
+                p,
+            ),
+        );
+    }
+    body = body.child(card(L::ShieldCheck, t!("Trusted devices").to_string(), list.into_any_element(), p));
+    body.into_any_element()
+}
+
+fn card(icon: L, title: String, body: AnyElement, p: &Palette) -> AnyElement {
+    v_flex()
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(p.border)
+        .bg(p.tile_bg)
+        .p_4()
+        .gap_3()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(icon).size(px(15.)).text_color(p.accent))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title)),
+        )
+        .child(body)
+        .into_any_element()
+}

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use share_core::discovery::{DiscoveredServer, discover};
-use share_core::{AccessMode, Permissions, Server, ServerHandle, ServerStatus, ShareConfig, ShareRoot};
+use share_core::{AccessMode, Permissions, Server, ServerHandle, ShareConfig, ShareRoot};
 
 /// The port the page listens on until the user picks another.
 pub const DEFAULT_PORT: u16 = 8080;
@@ -187,10 +187,6 @@ impl ShareRuntime {
     /// The address other devices open (`http://<ip>:<port>/`).
     pub fn url(&self) -> Option<String> {
         self.lock().server.as_ref().map(|s| s.url())
-    }
-
-    pub fn status(&self) -> Option<ServerStatus> {
-        self.lock().server.as_ref().map(|s| s.status())
     }
 
     /// Starts the server on the saved settings.

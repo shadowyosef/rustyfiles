@@ -1,0 +1,16 @@
+[package]
+name = "notch-relay"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Vendored from Shadow Notch (crates/notch-relay), unchanged: it pairs two peers
+# by room and forwards bytes (no dependencies of its own).
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "notch-relay"
+path = "src/main.rs"

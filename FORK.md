@@ -13,27 +13,27 @@ Everything is under `sn:`-prefixed commits on the `sn-features` branch.
 ## Where the feature lives
 
 ```
-crates/rf-services/          the network side, headless and portable (no GPUI)
-  src/config.rs              services.toml: root, port, sign-in, read-only
-  src/server.rs              start / stop, the tokio thread
-  src/routes.rs              /api/info /api/list /api/download /api/upload /api/mkdir /api/delete
-  src/page.rs                the small page a phone's browser opens
-  src/auth.rs                Basic Auth + Argon2
-  src/fs.rs                  the root guard (no .., no drive, no symlink out) + listing
-  src/discovery.rs           mDNS _rustyfiles-webshare._tcp.local.
-  src/client.rs              browsing another device's server
+crates/share-core/           Shadow Notch's Web Share engine, vendored whole
+  src/                       server, router, API, auth, sessions, uploads,
+                             archives, thumbnails, WebDAV, discovery
+  web/                       the full web page (HTML/CSS/JS) a phone opens
+  tests/                     its own tests
 
-Write requests (`upload`, `mkdir`, `delete`) also carry `X-RustyFiles: 1`:
-Basic Auth may be cached by a browser, a header of our own cannot come from
-another site's page.
-
-crates/rf-app/src/services/  the UI (GPUI, in the app's own palette)
-  runtime.rs                 server and discovery in a process-wide static (they outlive the page)
+crates/notch-link/           Shadow Notch's Link protocol, vendored
+crates/notch-link-proto/     its wire types
+crates/notch-relay/          the relay that pairs two peers by room
+crates/rf-services/          the first (small) engine of this fork; the app no
+                             longer uses it, kept until the in-app browser
+                             speaks share-core's API too
+crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
+  runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
+  link_runtime.rs            Link's identity, listener, code and trusted devices
   view.rs                    ServicesView (a Location::Service tab)
-  header.rs                  state, address + copy, Start/Stop, Settings, Refresh
-  devices.rs                 Available Devices
-  remote.rs                  one device's folders and files
-  forms.rs                   the settings and sign-in dialogs (prompt::show_form bodies)
+  header.rs                  Web Share's state, address + copy/open, Start/Stop, Settings, Refresh
+  share_page.rs              QR, shared folders, available devices
+  link_page.rs               Link's start/stop, code + QR, approval, trusted devices
+  forms.rs                   the settings dialog (prompt::show_form body)
+  qr.rs                      the QR code of an address or a pairing text
   widgets.rs                 the page's small pieces
 ```
 
@@ -47,17 +47,29 @@ Keep this list exact: every rebase reads it.
 | File | What is ours |
 |---|---|
 | `Cargo.toml` | `crates/rf-services` in `members`, and the workspace dependency |
-| `crates/rf-app/Cargo.toml` | `rf-services.workspace = true` |
+| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto` and `qrcode` |
 | `crates/rf-app/src/lib.rs` | `mod services;` |
-| `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title`, `from_shell_name` (`rustyfiles:service:<id>`), and one test |
+| `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
-| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` |
+| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` (Web Share and Link) |
 | `crates/rf-app/locales/ar.json` | the Arabic texts of the Services page, appended as id → text |
 
 `ar.json` is the one locale file edited. The ids are the FNV-1a 32 of the English
 source texts (rf-i18n's `key_id`); they are not in `_source.json`, so
 `python scripts/i18n_check.py` reports them as unknown ids for `ar` only. That is
 expected: the other 48 languages fall back to English.
+
+## Known notes
+
+- `ar.json` gets ids that are not in `_source.json` (our own English keys), so
+  `python scripts/i18n_check.py` reports them as unknown ids for `ar` only. The
+  other 48 languages fall back to English.
+- `notch-link`'s `transport::tests::pairing_through_the_relay` is timing-flaky
+  when the whole suite runs in parallel (it passes alone): it is the vendored
+  test, not changed here.
+- Opening another device's share inside the app (not only in the browser) needs
+  a client for share-core's session API; it is the next step. Today the
+  devices list opens the device's page in the browser.
 
 ## Updating from upstream
 

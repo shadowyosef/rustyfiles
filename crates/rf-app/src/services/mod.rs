@@ -11,6 +11,8 @@
 
 pub mod forms;
 pub mod header;
+pub mod link_page;
+pub mod link_runtime;
 pub mod qr;
 pub mod runtime;
 pub mod share_page;
