@@ -36,6 +36,23 @@ pub fn device_name() -> String {
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "rustyfiles".to_string())
 }
 
+/// What a connected device may do when the share is not read-only.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Allow {
+    pub upload: bool,
+    pub delete: bool,
+    pub rename: bool,
+    pub mkdir: bool,
+    pub webdav: bool,
+}
+
+impl Default for Allow {
+    fn default() -> Self {
+        Self { upload: true, delete: true, rename: true, mkdir: true, webdav: true }
+    }
+}
+
 /// What the Services page keeps between runs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -48,6 +65,8 @@ pub struct Prefs {
     /// A new device waits for Approve here instead of typing a password.
     pub approval: bool,
     pub read_only: bool,
+    /// Which writes are allowed when `read_only` is off.
+    pub allow: Allow,
     pub show_hidden: bool,
     /// Serve HTTPS with the self-signed certificate share-core makes (the browser warns once).
     pub https: bool,
@@ -69,6 +88,7 @@ impl Default for Prefs {
             password: String::new(),
             approval: false,
             read_only: true,
+            allow: Allow::default(),
             show_hidden: false,
             https: false,
             expires_minutes: 0,
@@ -119,7 +139,17 @@ impl Prefs {
     }
 
     pub fn permissions(&self) -> Permissions {
-        if self.read_only { Permissions::read_only() } else { Permissions::default() }
+        if self.read_only {
+            return Permissions::read_only();
+        }
+        Permissions {
+            read: true,
+            upload: self.allow.upload,
+            delete: self.allow.delete,
+            rename: self.allow.rename,
+            mkdir: self.allow.mkdir,
+            webdav: self.allow.webdav,
+        }
     }
 
     /// The roots the server exposes: the whole computer when none is chosen

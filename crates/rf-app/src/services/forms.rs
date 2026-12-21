@@ -14,7 +14,7 @@ use crate::prompt::{self, Body};
 use crate::t;
 use crate::theme::{self, Palette};
 
-use super::runtime::Prefs;
+use super::runtime::{Allow, Prefs};
 
 /// The settings dialog's fields.
 pub struct SettingsForm {
@@ -23,6 +23,7 @@ pub struct SettingsForm {
     /// Empty: the share is open (no password).
     password: Entity<InputState>,
     read_only: bool,
+    allow: Allow,
     show_hidden: bool,
     https: bool,
     approval: bool,
@@ -48,6 +49,7 @@ impl SettingsForm {
             port: input(prefs.port.to_string(), String::new(), false, cx),
             password: input(prefs.password.clone(), t!("Leave empty for an open share").to_string(), true, cx),
             read_only: prefs.read_only,
+            allow: prefs.allow.clone(),
             show_hidden: prefs.show_hidden,
             https: prefs.https,
             approval: prefs.approval,
@@ -88,6 +90,7 @@ impl SettingsForm {
             roots: self.roots.clone(),
             password: self.password.read(cx).value().to_string(),
             read_only: self.read_only,
+            allow: self.allow.clone(),
             show_hidden: self.show_hidden,
             https: self.https,
             approval: self.approval,
@@ -141,6 +144,7 @@ impl Render for SettingsForm {
             roots = roots.child(div().text_xs().text_color(p.text_secondary).child(t!("Whole computer: every drive.")));
         }
         let read_only = self.read_only;
+        let allow = self.allow.clone();
         let show_hidden = self.show_hidden;
         let https = self.https;
         let approval = self.approval;
@@ -174,6 +178,12 @@ impl Render for SettingsForm {
                     cx.notify();
                 })),
             )
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("When it is not read-only:")))
+            .child(check_row("form-allow-upload", allow.upload, t!("Allow uploads").to_string(), &p).on_click(cx.listener(|this, _, _, cx| { this.allow.upload = !this.allow.upload; cx.notify(); })))
+            .child(check_row("form-allow-delete", allow.delete, t!("Allow deleting").to_string(), &p).on_click(cx.listener(|this, _, _, cx| { this.allow.delete = !this.allow.delete; cx.notify(); })))
+            .child(check_row("form-allow-rename", allow.rename, t!("Allow renaming").to_string(), &p).on_click(cx.listener(|this, _, _, cx| { this.allow.rename = !this.allow.rename; cx.notify(); })))
+            .child(check_row("form-allow-mkdir", allow.mkdir, t!("Allow new folders").to_string(), &p).on_click(cx.listener(|this, _, _, cx| { this.allow.mkdir = !this.allow.mkdir; cx.notify(); })))
+            .child(check_row("form-allow-webdav", allow.webdav, t!("Allow WebDAV (a mapped drive)").to_string(), &p).on_click(cx.listener(|this, _, _, cx| { this.allow.webdav = !this.allow.webdav; cx.notify(); })))
             .child(
                 check_row("form-hidden", show_hidden, t!("Show hidden files").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
                     this.show_hidden = !this.show_hidden;
