@@ -7786,6 +7786,7 @@ dependencies = [
  "rf-linux",
  "rf-nearby",
  "rf-player",
+ "rf-services",
  "rf-win",
  "rustdecoder",
  "serde",

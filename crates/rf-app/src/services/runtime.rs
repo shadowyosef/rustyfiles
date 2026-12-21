@@ -1,16 +1,24 @@
-//! The Web Share server and its mDNS discovery, kept in a GPUI global so they
-//! live as long as the app and not as long as one page: leaving the Services
-//! tab (or closing it) must not stop a running server.
+//! The Web Share server and its mDNS discovery, kept for the whole app in a
+//! process-wide static: leaving the Services tab (or closing it) must not stop
+//! a running server, and the page may be built at any moment without setting
+//! anything up in the middle of a render.
 //!
-//! Everything here is in `rf-services`; this file only holds it for the UI and
-//! loads/saves the settings.
+//! Everything network-side is in `rf-services`; this file only holds it for
+//! the UI and loads/saves the settings.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use gpui_kit::*;
 use rf_services::{Device, Discovery, RunningServer, ShareConfig, ShareError, ShareState, start_server};
+
+/// The one runtime of this app run.
+static RUNTIME: std::sync::OnceLock<ServicesRuntime> = std::sync::OnceLock::new();
+
+/// The process-wide runtime, made on first use.
+pub fn runtime() -> &'static ServicesRuntime {
+    RUNTIME.get_or_init(ServicesRuntime::default)
+}
 
 /// The app's data folder for `services.toml` (same place as the settings).
 pub fn data_dir() -> PathBuf {
@@ -25,8 +33,14 @@ pub fn device_name() -> String {
 /// The mDNS instance name: the computer's name made safe, and the port, so two
 /// servers on one machine (or two machines with one name) stay apart.
 pub fn device_id(port: u16) -> String {
-    let name: String = device_name().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
-    format!("{}-{port}", name.trim_matches('-'))
+    clean_id(&device_name(), port)
+}
+
+fn clean_id(name: &str, port: u16) -> String {
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+    let name = name.trim_matches('-');
+    let name = if name.is_empty() { "rustyfiles" } else { name };
+    format!("{name}-{port}")
 }
 
 #[derive(Default)]
@@ -53,17 +67,7 @@ impl Drop for Inner {
 #[derive(Clone, Default)]
 pub struct ServicesRuntime(Arc<Mutex<Inner>>);
 
-impl Global for ServicesRuntime {}
-
 impl ServicesRuntime {
-    /// The global, made when it is not there yet.
-    pub fn ensure(cx: &mut App) -> Self {
-        if cx.try_global::<Self>().is_none() {
-            cx.set_global(Self::default());
-        }
-        cx.global::<Self>().clone()
-    }
-
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -168,5 +172,17 @@ impl ServicesRuntime {
         if let Ok(d) = self.discovery() {
             let _ = d.browse_again();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_id;
+
+    #[test]
+    fn the_instance_name_is_mdns_safe() {
+        assert_eq!(clean_id("DESKTOP-ABC", 47800), "DESKTOP-ABC-47800");
+        assert_eq!(clean_id("my pc_1", 1), "my-pc-1-1");
+        assert_eq!(clean_id("---", 2), "rustyfiles-2");
     }
 }

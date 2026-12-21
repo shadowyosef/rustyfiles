@@ -3,7 +3,7 @@
 //! with a breadcrumb and a sign-out.
 
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -105,15 +105,21 @@ fn crumb(id: impl Into<ElementId>, label: String, here: bool, p: &Palette) -> St
         .cursor_pointer()
         .when(here, |d| d.text_color(p.text).font_weight(FontWeight::MEDIUM))
         .when(!here, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-        .child(label)
+        .child(crate::rtl::display_text(&label))
 }
 
 fn join(base: &str, name: &str) -> String {
     if base.is_empty() { name.to_string() } else { format!("{base}/{name}") }
 }
 
-/// The icon of a row of the remote list (kept here so the file stays self-contained).
-#[allow(dead_code)]
-fn row_icon(dir: bool) -> Icon {
-    Icon::new(if dir { L::Folder } else { L::File }).size(px(15.))
+#[cfg(test)]
+mod tests {
+    use super::join;
+
+    #[test]
+    fn remote_paths_join_with_one_slash() {
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("a", "b"), "a/b");
+        assert_eq!(join("a/b", "c"), "a/b/c");
+    }
 }

@@ -18,8 +18,7 @@ use crate::prompt::{self, Button, Kind};
 use crate::t;
 use crate::theme::Palette;
 
-use super::runtime::ServicesRuntime;
-use super::{devices, forms, header, remote};
+use super::{devices, forms, header, remote, runtime};
 
 /// One device being browsed, and what its server said.
 pub struct RemoteSession {
@@ -34,7 +33,7 @@ pub struct RemoteSession {
 
 pub struct ServicesView {
     pub(super) service: String,
-    pub(super) runtime: ServicesRuntime,
+    pub(super) runtime: runtime::ServicesRuntime,
     pub(super) devices: Vec<Device>,
     /// Signed-in devices of this app run (in memory only).
     pub(super) sessions: HashMap<String, (String, String)>,
@@ -47,7 +46,7 @@ pub struct ServicesView {
 
 impl ServicesView {
     pub fn new(service: String, cx: &mut Context<Self>) -> Self {
-        let runtime = ServicesRuntime::ensure(cx);
+        let runtime = runtime::runtime().clone();
         let devices = runtime.devices();
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;

@@ -63,6 +63,7 @@ pub fn status(running: bool, p: &Palette) -> impl IntoElement {
 /// A row of a list: an icon, a name, a quieter note, and what the row ends with.
 pub fn list_row(id: impl Into<ElementId>, icon: L, name: impl Into<SharedString>, note: Option<String>, end: Option<AnyElement>, p: &Palette) -> Stateful<Div> {
     let name: SharedString = name.into();
+    let shown = crate::rtl::display_text(&name);
     h_flex()
         .id(id)
         .h(px(44.))
@@ -75,7 +76,7 @@ pub fn list_row(id: impl Into<ElementId>, icon: L, name: impl Into<SharedString>
         .active(|s| s.bg(p.pressed))
         .child(div().size(px(26.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(7.)).bg(p.hover).child(Icon::new(icon).size(px(15.)).text_color(p.accent)))
         .child(
-            v_flex().flex_1().min_w_0().child(div().text_sm().truncate().child(name)).children(
+            v_flex().flex_1().min_w_0().child(div().text_sm().truncate().child(shown)).children(
                 note.filter(|n| !n.is_empty()).map(|n| div().text_xs().text_color(p.text_secondary).truncate().child(n)),
             ),
         )

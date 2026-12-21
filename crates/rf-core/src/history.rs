@@ -405,6 +405,16 @@ mod tests {
     }
 
     #[test]
+    fn a_services_page_round_trips() {
+        // (the fork's Services page: rf-app/src/services/)
+        let page = Location::from_shell_name("rustyfiles:service:web-share").unwrap();
+        assert_eq!(page, Location::Service("web-share".into()));
+        assert_eq!(page.title(), "Web Share");
+        assert_eq!(page.parent(), Some(Location::Home));
+        assert_eq!(page.path(), None);
+    }
+
+    #[test]
     fn shell_locations_go_up_the_namespace() {
         let sh = |p: &str| Location::Shell { parsing: p.into(), name: String::new() };
         let pc = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
