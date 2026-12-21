@@ -34,6 +34,7 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   share_client.rs            browsing another device's server (login, roots, list, download)
   remote_page.rs             that device's folders drawn inside the app
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
+  link_channels.rs           connected devices: clipboard, files in and out, notices
   forms.rs                   the settings dialog (prompt::show_form body)
   qr.rs                      the QR code of an address or a pairing text
   widgets.rs                 the page's small pieces

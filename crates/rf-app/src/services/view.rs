@@ -20,7 +20,7 @@ use crate::theme::Palette;
 use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
-use super::{forms, header, link_page, link_runtime, mount, remote_page, share_page};
+use super::{forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page};
 
 pub struct ServicesView {
     pub(super) service: String,
@@ -40,6 +40,9 @@ pub struct ServicesView {
     pub(super) link_qr: Option<Arc<RenderImage>>,
     seen_pending: Option<link_runtime::Pending>,
     seen_trusted: usize,
+    seen_peers: usize,
+    /// Put a text that arrives over Link into the clipboard (off by default).
+    pub(super) share_clipboard: bool,
     /// The device being browsed from inside the app, and the sign-ins of this run.
     pub(super) remote: Option<RemoteShare>,
     share_sessions: HashMap<String, String>,
@@ -55,17 +58,41 @@ impl ServicesView {
         let link = link_runtime::runtime().clone();
         let seen_pending = link.pending();
         let seen_trusted = link.trusted().len();
+        let seen_peers = link.peers().len();
         // A pairing request comes from the listener thread (not from a click), so the page
         // looks again a few times a second while it exists, and draws only when something changed.
         let watch = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let Ok(()) = this.update(cx, |v, cx| {
+                let mut changed = false;
+                for item in v.link.take_inbox() {
+                    match item {
+                        link_channels::Incoming::Clipboard(text) => {
+                            if v.share_clipboard {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        }
+                        link_channels::Incoming::Notice(text) => {
+                            v.notice = Some(text);
+                            changed = true;
+                        }
+                        link_channels::Incoming::FileSaved(path) => {
+                            v.notice = Some(format!("{} {path}", t!("Saved:")));
+                            changed = true;
+                        }
+                    }
+                }
                 let pending = v.link.pending();
                 let trusted = v.link.trusted().len();
-                if pending != v.seen_pending || trusted != v.seen_trusted {
+                let peers = v.link.peers().len();
+                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers {
                     v.seen_pending = pending;
                     v.seen_trusted = trusted;
+                    v.seen_peers = peers;
                     v.ensure_link_qr();
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }) else {
@@ -88,6 +115,8 @@ impl ServicesView {
             link_qr: None,
             seen_pending,
             seen_trusted,
+            seen_peers,
+            share_clipboard: false,
             remote: None,
             share_sessions: HashMap::new(),
             _watch: watch,
@@ -371,6 +400,53 @@ impl ServicesView {
     pub(super) fn remove_trusted(&mut self, key: &str, cx: &mut Context<Self>) {
         self.link.remove(key);
         self.seen_trusted = self.link.trusted().len();
+        cx.notify();
+    }
+
+    /// Puts the clipboard's text on the Link channel of every connected device.
+    pub(super) fn send_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text().map(|t| t.to_string()));
+        match text {
+            Some(text) => {
+                let n = self.link.send_clipboard(&text);
+                self.notice = Some(format!("{} ({n})", t!("Clipboard sent")));
+            }
+            None => self.error = Some(t!("The clipboard has no text").to_string()),
+        }
+        cx.notify();
+    }
+
+    /// Picks a file and sends it over Link (off the UI thread).
+    pub(super) fn send_file(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to send"), rf_win::dialogs::Pick::File { filters: &[] }));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(file)) = rx.await else { return };
+            let Ok(link) = this.update(cx, |v, _| v.link.clone()) else { return };
+            let result = cx.background_executor().spawn(async move { link.send_file(&file) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(n) => v.notice = Some(format!("{} ({n})", t!("File sent"))),
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Closes one connected device.
+    pub(super) fn disconnect_link(&mut self, name: String, cx: &mut Context<Self>) {
+        self.link.disconnect(&name);
+        self.seen_peers = self.link.peers().len();
+        cx.notify();
+    }
+
+    /// Turns putting received clipboard texts into the clipboard on or off.
+    pub(super) fn toggle_share_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.share_clipboard = !self.share_clipboard;
         cx.notify();
     }
 

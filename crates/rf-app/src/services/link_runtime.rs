@@ -15,8 +15,11 @@ use std::time::Duration;
 
 use notch_link::identity::Identity;
 use notch_link::pairing;
+use notch_link::peer::Peer;
 use notch_link::trusted::TrustedStore;
 use notch_link_proto::{DeviceInfo, Platform};
+
+use crate::services::link_channels::{Channels, Connected, Incoming};
 
 /// The port the phone reaches for pairing (the same as Shadow Notch's).
 pub const LINK_PORT: u16 = 45791;
@@ -42,6 +45,7 @@ struct Shared {
     pending: Arc<Mutex<Option<Pending>>>,
     decision: Arc<Mutex<Option<Sender<bool>>>>,
     trusted: Arc<Mutex<TrustedStore>>,
+    channels: Channels,
 }
 
 impl Shared {
@@ -51,6 +55,7 @@ impl Shared {
             pending: Arc::new(Mutex::new(None)),
             decision: Arc::new(Mutex::new(None)),
             trusted: Arc::new(Mutex::new(TrustedStore::load())),
+            channels: Channels::new(dirs::download_dir().unwrap_or_else(std::env::temp_dir)),
         }
     }
 
@@ -146,6 +151,35 @@ impl LinkRuntime {
         }
     }
 
+    fn channels(&self) -> Channels {
+        self.lock().shared.channels.clone()
+    }
+
+    /// The paired devices connected now.
+    pub fn peers(&self) -> Vec<Connected> {
+        self.channels().peers()
+    }
+
+    /// What came from them since the last call (clipboard, notices, saved files).
+    pub fn take_inbox(&self) -> Vec<Incoming> {
+        self.channels().take_inbox()
+    }
+
+    /// Sends a text to every connected device; how many took it.
+    pub fn send_clipboard(&self, text: &str) -> usize {
+        self.channels().broadcast(&notch_link_proto::Message::Clipboard { text: text.to_string(), sensitive: false })
+    }
+
+    /// Sends one file to every connected device (blocking: run it in the background).
+    pub fn send_file(&self, path: &std::path::Path) -> Result<usize, String> {
+        self.channels().send_file(path)
+    }
+
+    /// Closes one device's connection.
+    pub fn disconnect(&self, name: &str) {
+        self.channels().disconnect(name);
+    }
+
     /// Starts listening on [`LINK_PORT`].
     pub fn start(&self) -> Result<(), String> {
         let mut inner = self.lock();
@@ -217,9 +251,16 @@ fn pair(mut stream: std::net::TcpStream, identity: Identity, shared: Shared) {
         answer
     });
     if let Ok(paired) = result {
-        let mut trusted = Shared::lock(&shared.trusted);
-        trusted.add(&paired.peer.name, &platform_name(&paired.peer.platform), paired.peer_key);
-        trusted.save();
+        let notch_link::pairing::Paired { peer: device, peer_key, session } = paired;
+        {
+            let mut trusted = Shared::lock(&shared.trusted);
+            trusted.add(&device.name, &platform_name(&device.platform), peer_key);
+            trusted.save();
+        }
+        // The session stays open: the channels (clipboard, files) read it from their thread.
+        if let Ok(peer) = Peer::from_session(stream, session) {
+            shared.channels.add(peer, device);
+        }
     }
 }
 

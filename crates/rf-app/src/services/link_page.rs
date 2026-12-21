@@ -90,6 +90,47 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    let peers = view.link.peers();
+    let mut connected = v_flex().gap_1();
+    if peers.is_empty() {
+        connected = connected.child(widgets::empty_state(t!("No connected devices yet."), p));
+    }
+    for (i, peer) in peers.into_iter().enumerate() {
+        let name = peer.name.clone();
+        connected = connected.child(widgets::list_row(
+            ("link-peer", i),
+            L::Monitor,
+            peer.name.clone(),
+            Some(peer.platform.clone()),
+            Some(
+                widgets::icon_button(("link-peer-x", i), L::X, "Disconnect", p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.disconnect_link(name.clone(), cx)))
+                    .into_any_element(),
+            ),
+            p,
+        ));
+    }
+    body = body.child(card(L::Wifi, t!("Connected devices").to_string(), connected.into_any_element(), p));
+
+    let share_clipboard = view.share_clipboard;
+    body = body.child(card(
+        L::Copy,
+        t!("Clipboard").to_string(),
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(widgets::button("link-send-clip", t!("Send clipboard"), false, p).on_click(cx.listener(|v, _, _, cx| v.send_clipboard(cx))))
+                    .child(widgets::button("link-send-file", t!("Send file"), false, p).on_click(cx.listener(|v, _, _, cx| v.send_file(cx)))),
+            )
+            .child(
+                widgets::switch_row("link-recv-clip", share_clipboard, t!("Put received texts in the clipboard").to_string(), p)
+                    .on_click(cx.listener(|v, _, _, cx| v.toggle_share_clipboard(cx))),
+            )
+            .into_any_element(),
+        p,
+    ));
     let trusted = view.link.trusted();
     let mut list = v_flex().gap_1();
     if trusted.is_empty() {
@@ -116,8 +157,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     body.into_any_element()
 }
 
-fn card(icon: L, title: String, body: AnyElement, p: &Palette) -> AnyElement {
-    v_flex()
+fn card(icon: L, title: String, body: AnyElement, p: &Palette) -> AnyElement {    v_flex()
         .rounded(theme::RADIUS)
         .border_1()
         .border_color(p.border)

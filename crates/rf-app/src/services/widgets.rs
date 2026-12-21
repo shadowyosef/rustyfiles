@@ -83,6 +83,25 @@ pub fn list_row(id: impl Into<ElementId>, icon: L, name: impl Into<SharedString>
         .children(end)
 }
 
+/// A row with a check box and its text.
+pub fn switch_row(id: &'static str, on: bool, label: String, p: &Palette) -> Stateful<Div> {
+    h_flex().id(id).gap_2().items_center().cursor_pointer().child(check_mark(on, p)).child(div().text_sm().child(label))
+}
+
+/// The check mark of a switch row.
+pub fn check_mark(on: bool, p: &Palette) -> Div {
+    let d = div().size(px(16.)).flex_shrink_0().rounded(px(4.)).border_1().border_color(if on { p.accent } else { p.border });
+    if on {
+        d.bg(p.accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+    } else {
+        d
+    }
+}
+
 /// The empty state under a section.
 pub fn empty_state(text: impl Into<SharedString>, p: &Palette) -> Div {
     div().px_3().py_6().text_sm().text_color(p.text_secondary).child(text.into()).bg(p.hover).rounded(theme::RADIUS_SM)
