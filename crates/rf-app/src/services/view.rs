@@ -508,6 +508,76 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// Asks for a number and dials it on the connected devices.
+    pub(super) fn ask_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Call"),
+            Some(t!("The number to dial on the phone.").to_string()),
+            Some((String::new(), "+962 7 0000 0000".to_string())),
+            vec![
+                Button::new(t!("Call"), Kind::Primary, move |text, _, cx| {
+                    let number = text.unwrap_or_default().trim().to_string();
+                    if number.is_empty() {
+                        return Err(t!("A number is needed").to_string());
+                    }
+                    let _ = me.update(cx, |v, cx| {
+                        let n = v.link.send_call(&number, notch_link_proto::CallKind::Dial);
+                        v.notice = Some(format!("{} ({n})", t!("Call sent")));
+                        cx.notify();
+                    });
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// Asks for a number and a text, then sends the message from the devices.
+    pub(super) fn ask_sms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Send SMS"),
+            Some(t!("The number the message goes to.").to_string()),
+            Some((String::new(), "+962 7 0000 0000".to_string())),
+            vec![
+                Button::new(t!("Next"), Kind::Primary, move |text, window, cx| {
+                    let number = text.unwrap_or_default().trim().to_string();
+                    if number.is_empty() {
+                        return Err(t!("A number is needed").to_string());
+                    }
+                    let me = me.clone();
+                    let to = number.clone();
+                    prompt::show(
+                        format!("{}: {number}", t!("The message")),
+                        None,
+                        Some((String::new(), String::new())),
+                        vec![
+                            Button::new(t!("Send"), Kind::Primary, move |text, _, cx| {
+                                let text = text.unwrap_or_default();
+                                let _ = me.update(cx, |v, cx| {
+                                    let n = v.link.send_sms(&to, &text);
+                                    v.notice = Some(format!("{} ({n})", t!("Message sent")));
+                                    cx.notify();
+                                });
+                                Ok(())
+                            }),
+                            Button::cancel(),
+                        ],
+                        window,
+                        cx,
+                    );
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
     /// Puts the last screen or camera frame away.
     pub(super) fn clear_frame(&mut self, cx: &mut Context<Self>) {
         self.last_frame = None;

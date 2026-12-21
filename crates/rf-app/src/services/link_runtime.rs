@@ -197,6 +197,16 @@ impl LinkRuntime {
         self.channels().broadcast(&notch_link_proto::Message::MediaCommand { action: action.to_string() })
     }
 
+    /// Dials (or answers, or hangs up) on every connected device.
+    pub fn send_call(&self, number: &str, action: notch_link_proto::CallKind) -> usize {
+        self.channels().broadcast(&notch_link_proto::Message::CallAction { number: number.to_string(), action })
+    }
+
+    /// Sends a text message from every connected device.
+    pub fn send_sms(&self, number: &str, text: &str) -> usize {
+        self.channels().broadcast(&notch_link_proto::Message::Sms { number: number.to_string(), text: text.to_string() })
+    }
+
     /// Sends one file to every connected device (blocking: run it in the background).
     pub fn send_file(&self, path: &std::path::Path) -> Result<usize, String> {
         self.channels().send_file(path)

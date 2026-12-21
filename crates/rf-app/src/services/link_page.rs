@@ -175,6 +175,16 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    body = body.child(card(
+        L::Monitor,
+        t!("Phone").to_string(),
+        h_flex()
+            .gap_2()
+            .child(widgets::button("link-call", t!("Call"), false, p).on_click(cx.listener(|v, _, window, cx| v.ask_call(window, cx))))
+            .child(widgets::button("link-sms", t!("Send SMS"), false, p).on_click(cx.listener(|v, _, window, cx| v.ask_sms(window, cx))))
+            .into_any_element(),
+        p,
+    ));
     let trusted = view.link.trusted();
     let mut list = v_flex().gap_1();
     if trusted.is_empty() {
