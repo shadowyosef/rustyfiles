@@ -22,9 +22,6 @@ crates/share-core/           Shadow Notch's Web Share engine, vendored whole
 crates/notch-link/           Shadow Notch's Link protocol, vendored
 crates/notch-link-proto/     its wire types
 crates/notch-relay/          the relay that pairs two peers by room
-crates/rf-services/          the first (small) engine of this fork; the app no
-                             longer uses it, kept until the in-app browser
-                             speaks share-core's API too
 crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
   link_runtime.rs            Link's identity, listener, code and trusted devices
