@@ -92,6 +92,13 @@ impl Counters {
         *n
     }
 
+    /// Puts an item's count at `n` (a counter that reached its target stays there).
+    pub fn set(&mut self, id: &str, n: u32) -> u32 {
+        self.roll();
+        self.counts.insert(id.to_string(), n);
+        n
+    }
+
     pub fn reset(&mut self, id: &str) {
         self.counts.remove(id);
     }
@@ -142,11 +149,24 @@ pub struct Settings {
     /// How long it stays, in seconds.
     pub seconds: u32,
     pub sound: bool,
+    /// Keep counting after a dhikr's target (off: the counter stops at it).
+    pub past_target: bool,
+    /// A running routine moves to its next item when one reaches its target.
+    pub next_when_done: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { island: true, toast: false, place: Place::TopRight, scale: 1.0, seconds: 10, sound: true }
+        Self {
+            island: true,
+            toast: false,
+            place: Place::TopRight,
+            scale: 1.0,
+            seconds: 10,
+            sound: true,
+            past_target: false,
+            next_when_done: true,
+        }
     }
 }
 
@@ -229,6 +249,60 @@ impl Store {
         changed
     }
 
+    /// Counts one item, stopping at its target unless the settings allow past it.
+    pub fn bump(&mut self, id: &str) -> u32 {
+        let target = self.dhikr(id).map(|d| d.count);
+        let past = self.settings.past_target;
+        let n = self.counters.bump(id);
+        match target {
+            Some(target) if !past && n > target => {
+                self.counters.set(id, target);
+                target
+            }
+            _ => n,
+        }
+    }
+
+    /// Changes an item of the user's (a builtin stays as it came) and gives whether it did.
+    pub fn update_dhikr(&mut self, id: &str, text: String, count: u32) -> bool {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return false;
+        }
+        let Some(d) = self.dhikrs.iter_mut().find(|d| d.id == id && !d.builtin) else { return false };
+        d.text = text;
+        d.count = count.max(1);
+        true
+    }
+
+    /// The user's own items as a JSON text: what [`Store::import_dhikrs`] takes back on another machine.
+    pub fn export_dhikrs(&self) -> String {
+        let items: Vec<&Dhikr> = self.dhikrs.iter().filter(|d| !d.builtin).collect();
+        serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Adds the items of an exported text (under new ids: the file's may be another machine's) and gives how many came in.
+    /// An item whose text and kind are here already is skipped, so importing the same file twice adds nothing.
+    pub fn import_dhikrs(&mut self, json: &str) -> Result<usize, String> {
+        let items: Vec<Dhikr> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut added = 0;
+        for item in items {
+            let text = item.text.trim().to_string();
+            if text.is_empty() || self.dhikrs.iter().any(|d| d.text == text && d.kind == item.kind) {
+                continue;
+            }
+            self.add_dhikr(text, item.count.max(1), item.kind);
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    /// Today's progress: the items that reached their target, and all of them.
+    pub fn summary(&self) -> (usize, usize) {
+        let done = self.dhikrs.iter().filter(|d| self.counters.of(&d.id) >= d.count).count();
+        (done, self.dhikrs.len())
+    }
+
     /// Adds a reminder for `target`.
     pub fn add_reminder(&mut self, target: String) -> String {
         let id = new_id("m");
@@ -292,7 +366,61 @@ mod tests {
         assert_eq!(back.dhikrs.len(), store.dhikrs.len());
         assert_eq!(back.reminders.len(), 1);
         assert_eq!(back.settings.seconds, 10);
+        assert!(!back.settings.past_target, "a new setting is off by default");
+        assert!(back.settings.next_when_done, "a routine moves on by default");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_counter_stops_at_its_target_unless_the_settings_allow_past_it() {
+        let mut store = Store::default();
+        let id = store.add_dhikr("x".into(), 3, Kind::Dhikr);
+        assert_eq!((store.bump(&id), store.bump(&id), store.bump(&id)), (1, 2, 3));
+        assert_eq!(store.bump(&id), 3, "the target is the last count");
+        assert_eq!(store.counters.of(&id), 3);
+        store.settings.past_target = true;
+        assert_eq!(store.bump(&id), 4, "the setting lets it go on");
+    }
+
+    #[test]
+    fn only_the_users_own_items_are_changed() {
+        let mut store = Store::default();
+        let own = store.add_dhikr("mine".into(), 2, Kind::Tasbih);
+        assert!(store.update_dhikr(&own, "  changed  ".into(), 0));
+        let d = store.dhikr(&own).unwrap();
+        assert_eq!((d.text.as_str(), d.count), ("changed", 1), "the text is trimmed and a count is at least one");
+        assert!(!store.update_dhikr(&own, "   ".into(), 5), "an empty text is refused");
+        store.dhikrs.push(Dhikr { id: "b".into(), text: "builtin".into(), count: 1, kind: Kind::Dhikr, builtin: true });
+        assert!(!store.update_dhikr("b", "other".into(), 5), "a builtin stays as it came");
+        assert_eq!(store.dhikr("b").unwrap().text, "builtin");
+    }
+
+    #[test]
+    fn the_users_items_go_out_and_come_back() {
+        let mut store = Store::default();
+        store.add_dhikr("one".into(), 5, Kind::Dhikr);
+        store.add_dhikr("two".into(), 7, Kind::Tasbih);
+        store.dhikrs.push(Dhikr { id: "b".into(), text: "builtin".into(), count: 1, kind: Kind::Dhikr, builtin: true });
+        let text = store.export_dhikrs();
+        assert_eq!(text.matches("\"text\"").count(), 2, "the builtins come with the app already");
+        let mut other = Store::default();
+        assert_eq!(other.import_dhikrs(&text).unwrap(), 2);
+        assert_eq!(other.dhikrs.len(), 2);
+        assert!(other.dhikrs.iter().all(|d| !d.builtin && d.id != "b"));
+        assert_ne!(other.dhikrs[0].id, store.dhikrs[0].id, "new ids: the file's may be another machine's");
+        assert_eq!(other.import_dhikrs(&text).unwrap(), 0, "the same items are not added twice");
+        assert!(other.import_dhikrs("not json").is_err());
+    }
+
+    #[test]
+    fn the_summary_counts_the_items_that_reached_their_target() {
+        let mut store = Store::default();
+        let a = store.add_dhikr("a".into(), 2, Kind::Dhikr);
+        store.add_dhikr("b".into(), 1, Kind::Tasbih);
+        assert_eq!(store.summary(), (0, 2));
+        store.bump(&a);
+        store.bump(&a);
+        assert_eq!(store.summary(), (1, 2));
     }
 
     #[test]

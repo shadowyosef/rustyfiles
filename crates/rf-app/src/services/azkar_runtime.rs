@@ -59,10 +59,10 @@ impl AzkarRuntime {
         inner.store.clone()
     }
 
-    /// Counts one item and gives its new count.
+    /// Counts one item and gives its new count (it stops at the item's target unless the settings allow past it).
     pub fn bump(&self, id: &str) -> u32 {
         let mut inner = self.lock();
-        let n = inner.store.counters.bump(id);
+        let n = inner.store.bump(id);
         save_soon(inner.store.clone());
         n
     }

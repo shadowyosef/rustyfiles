@@ -52,7 +52,20 @@ impl Render for AzkarForm {
             .child(cycle_row("azkar-scale", t!("Scale").to_string(), format!("{:.2}", self.settings.scale), &p, cx, |f| {
                 f.settings.scale = next(&SCALES, f.settings.scale)
             }))
-            .child(switch("azkar-sound", self.settings.sound, t!("Sound").to_string(), &p, cx, |f| f.settings.sound = !f.settings.sound))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(switch("azkar-sound", self.settings.sound, t!("Sound").to_string(), &p, cx, |f| f.settings.sound = !f.settings.sound))
+                    .child(div().flex_1())
+                    .child(widgets::button("azkar-sound-test", t!("Test"), false, &p).on_click(|_, _, _| super::azkar_island::sound())),
+            )
+            .child(switch("azkar-past-target", self.settings.past_target, t!("Count past the target").to_string(), &p, cx, |f| {
+                f.settings.past_target = !f.settings.past_target
+            }))
+            .child(switch("azkar-next-when-done", self.settings.next_when_done, t!("Next when done").to_string(), &p, cx, |f| {
+                f.settings.next_when_done = !f.settings.next_when_done
+            }))
     }
 }
 

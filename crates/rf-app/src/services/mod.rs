@@ -13,6 +13,7 @@
 //! here: `azkar_runtime` keeps its store, `azkar_page` draws it and
 //! `azkar_forms` is its settings dialog.
 
+pub mod azkar_edit;
 pub mod azkar_forms;
 pub mod azkar_island;
 pub mod azkar_page;

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use share_core::discovery::DiscoveredServer;
@@ -69,6 +70,8 @@ pub struct ServicesView {
     pub(super) azkar: azkar_runtime::AzkarRuntime,
     pub(super) azkar_store: rf_azkar::Store,
     pub(super) current: Option<(String, usize)>,
+    /// The Azkar page's search box (made on its first draw: an input needs a window).
+    pub(super) azkar_search: Option<Entity<InputState>>,
     _watch: Task<()>,
 }
 
@@ -184,6 +187,7 @@ impl ServicesView {
             azkar,
             azkar_store,
             current: None,
+            azkar_search: None,
             _watch: watch,
         };
         view.ensure_qr();
@@ -1303,7 +1307,7 @@ impl Render for ServicesView {
                 link_page::render(self, &p, cx)
             }
             "system" => system_page::render(self, &p, cx),
-            "azkar" => azkar_page::render(self, &p, cx),
+            "azkar" => azkar_page::render(self, &p, window, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };
