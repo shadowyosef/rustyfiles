@@ -665,7 +665,15 @@ impl RightIsland {
                     _ => super::status_card::name(s).to_string(),
                 },
             ),
-            OwnTip::Clock => (clock_ix, rf_win::dock::clock::long_date().unwrap_or_else(|| self.lines.date.clone())),
+            OwnTip::Clock => (
+                clock_ix,
+                {
+                    // The System service's numbers on hover (the strip on the taskbar has them always).
+                    let s = crate::services::system_runtime::runtime().sample();
+                    let date = rf_win::dock::clock::long_date().unwrap_or_else(|| self.lines.date.clone());
+                    format!("{date} · CPU {:.0}% · RAM {:.0}% · ↓{} ↑{}", s.cpu, s.ram_percent(), s.down_text(), s.up_text())
+                },
+            ),
             OwnTip::Bell => (clock_ix + 1, crate::t!("Bildirimler").to_string()),
             OwnTip::ShowDesktop => (clock_ix + 2, crate::t!("Masaüstünü göster").to_string()),
         };
