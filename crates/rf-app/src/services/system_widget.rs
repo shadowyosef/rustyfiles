@@ -117,7 +117,13 @@ impl Render for SystemWidget {
                     Some(temp) => format!("{temp:.0}°C"),
                     None => continue,
                 },
-                "quota" => continue,
+                "quota" => {
+                    let used = system_runtime::runtime().usage().used(prefs.quota_down_only);
+                    match rf_sysmon::quota::remaining(prefs.quota_bytes, used) {
+                        Some(left) => format!("Quota {}", rf_core::format::size(left)),
+                        None => continue,
+                    }
+                }
                 _ => continue,
             };
             strip = strip.child(div().text_xs().text_color(p.text_secondary).child(text));
