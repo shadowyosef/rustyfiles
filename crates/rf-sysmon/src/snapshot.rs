@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub interfaces: Vec<String>,
     /// None where no sensor answers (Windows usually needs one, and admin).
     pub temperature: Option<f32>,
+    /// None where Windows has no GPU counters.
+    pub gpu: Option<f32>,
 }
 
 impl Snapshot {
@@ -52,6 +54,7 @@ pub struct Monitor {
     disks: Disks,
     /// Temperature sensors, where the system has any (Windows: often none without admin).
     components: Option<Components>,
+    gpu: Option<crate::gpu::Gpu>,
     last: Option<(Instant, u64, u64)>,
 }
 
@@ -62,7 +65,8 @@ impl Monitor {
         sys.refresh_memory();
         let disks = Disks::new_with_refreshed_list().ok()?;
         let components = Components::new_with_refreshed_list().ok();
-        Some(Self { sys, disks, components, last: None })
+        let gpu = crate::gpu::Gpu::new();
+        Some(Self { sys, disks, components, gpu, last: None })
     }
 
     /// The interfaces Windows has now (for the settings list).
@@ -100,6 +104,7 @@ impl Monitor {
             components.refresh(true);
             components.iter().filter_map(|c| c.temperature()).reduce(f32::max)
         });
+        let gpu = self.gpu.as_mut().and_then(|gpu| gpu.usage());
         Snapshot {
             cpu: self.sys.global_cpu_usage(),
             ram_used: self.sys.used_memory(),
@@ -112,6 +117,7 @@ impl Monitor {
             up_delta,
             interfaces,
             temperature,
+            gpu,
         }
     }
 }

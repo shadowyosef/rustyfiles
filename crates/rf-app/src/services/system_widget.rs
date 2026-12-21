@@ -117,6 +117,10 @@ impl Render for SystemWidget {
                     Some(temp) => format!("{temp:.0}°C"),
                     None => continue,
                 },
+                "gpu" => match s.gpu {
+                    Some(v) => format!("GPU {v:.0}%"),
+                    None => continue,
+                },
                 "quota" => {
                     let used = system_runtime::runtime().usage().used(prefs.quota_down_only);
                     match rf_sysmon::quota::remaining(prefs.quota_bytes, used) {

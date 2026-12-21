@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// The metrics, by id, in the default order.
-pub const METRICS: [&str; 6] = ["cpu", "ram", "disk", "net", "temp", "quota"];
+pub const METRICS: [&str; 7] = ["cpu", "ram", "disk", "net", "temp", "gpu", "quota"];
 
 /// The file's name in the data folder.
 pub const FILE_NAME: &str = "system.toml";
@@ -23,6 +23,7 @@ pub fn metric_label(id: &str) -> &'static str {
         "disk" => "Disk",
         "net" => "Network",
         "temp" => "Temperature",
+        "gpu" => "GPU",
         "quota" => "Quota",
         _ => "?",
     }
@@ -55,7 +56,7 @@ impl Default for Prefs {
         Self {
             update_secs: 2,
             order: METRICS.map(String::from).to_vec(),
-            shown: ["cpu", "ram", "disk", "net", "quota"].map(String::from).to_vec(),
+            shown: ["cpu", "ram", "disk", "net", "gpu", "quota"].map(String::from).to_vec(),
             interfaces: Vec::new(),
             quota_bytes: 0,
             quota_down_only: false,
@@ -137,7 +138,7 @@ mod tests {
     fn the_visible_ones_follow_the_order_and_the_shown_list() {
         let mut p = Prefs::default();
         p.order = vec!["net".into(), "cpu".into()];
-        assert_eq!(p.visible(), vec!["net".to_string(), "cpu".to_string(), "ram".to_string(), "disk".to_string(), "quota".to_string()]);
+        assert_eq!(p.visible(), vec!["net".to_string(), "cpu".to_string(), "ram".to_string(), "disk".to_string(), "gpu".to_string(), "quota".to_string()]);
         p.show("net", false);
         assert!(!p.visible().contains(&"net".to_string()));
     }

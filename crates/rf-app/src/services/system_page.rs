@@ -149,6 +149,10 @@ fn metric_card(id: &str, s: &Snapshot, usage: &rf_sysmon::Usage, prefs: &rf_sysm
         "disk" => (format!("{} / {}", rf_core::format::size(s.disk_used), rf_core::format::size(s.disk_total)), Some(s.disk_percent() / 100.)),
         "net" => (format!("↓ {}  ↑ {}", s.down_text(), s.up_text()), None),
         "temp" => (format!("{:.0} °C", s.temperature?), Some(0.)),
+        "gpu" => {
+            let v = s.gpu?;
+            (format!("{v:.0}%"), Some(v / 100.))
+        }
         "quota" => {
             let left = quota::remaining(prefs.quota_bytes, usage.used(prefs.quota_down_only))?;
             (format!("{} {}", t!("left"), rf_core::format::size(left)), quota::fraction(prefs.quota_bytes, usage.used(prefs.quota_down_only)))

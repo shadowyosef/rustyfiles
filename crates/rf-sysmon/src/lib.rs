@@ -9,6 +9,7 @@
 //! - `quota`: the month's use, kept on disk
 
 pub mod apps;
+pub mod gpu;
 pub mod limit;
 pub mod net;
 pub mod prefs;
