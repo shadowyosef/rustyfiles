@@ -45,6 +45,8 @@ pub struct RightIsland {
     /// What the host's layout last said this island holds (the bell may be gone on a narrow secondary monitor).
     content: Content,
     lines: ClockLines,
+    /// The System service's last reading, drawn by the metrics segment (kept fresh by `start_metrics`).
+    sys: rf_sysmon::Snapshot,
     /// The clock shows the seconds (`dock_clock_seconds`), as the island last read the setting.
     seconds: bool,
     /// The task that keeps the clock on time; replaced (and so ended) when `seconds` changes.
@@ -83,6 +85,10 @@ struct StatusPress {
 /// The right island's symbols (network, volume, the bell…), dock units: sized to sit within the 20-unit separator
 /// height and balance with the 16-unit tray icons, language label, and two-line clock inside the 32-unit button.
 const STATUS_GLYPH: f32 = 18.0;
+/// The System segment's room in the right island, dock units: CPU and memory over the network's down and up, left of the clock on
+/// the home monitor's horizontal dock. It is added to the clock's room in every place that lays the island out (the width the host
+/// is asked for, the click boxes, the tooltip anchors and the row itself), so no element runs into another.
+const SYS_W: f32 = 150.0;
 /// The bell's badge, dock units (issue 1953: the 8-unit dot was easy to miss): macOS' dock badge, an accent pill over the glyph's
 /// top-right corner with the count of notifications in it. As tall as a digit needs, never narrower than it is tall, and as wide as
 /// its digits are.
@@ -160,9 +166,12 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
+        let mut island = RightIsland { glass, mon, content, lines, sys: crate::services::system_runtime::runtime().snapshot(), seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
+        if island.mon.is_home() {
+            island.start_metrics(cx);
+        }
         island
     }
 
@@ -179,6 +188,27 @@ impl RightIsland {
                 }
             }
         }));
+    }
+
+    /// The System segment follows the System service: once a period the machine is read (the service answers from its last reading
+    /// within a period) and the island draws again only when the numbers changed, as the taskbar's System strip does.
+    fn start_metrics(&mut self, cx: &mut Context<Self>) {
+        let every = crate::services::system_runtime::runtime().prefs().period();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(every).await;
+                let Ok(()) = this.update(cx, |me, cx| {
+                    let now = crate::services::system_runtime::runtime().sample();
+                    if now != me.sys {
+                        me.sys = now;
+                        cx.notify();
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
     }
 
     /// The settings were read again: the seconds or the date may have been switched on or off.
@@ -433,9 +463,26 @@ impl RightIsland {
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
-            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + SYS_W + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
+        }
+    }
+
+    /// Whether the System segment is in this island: the home monitor's horizontal dock only (a secondary monitor's island holds the
+    /// clock and the bell alone, and the narrow column has no room beside the clock).
+    fn sys_shown(&self, cx: &App) -> bool {
+        self.mon.is_home() && !super::host::vertical(cx)
+    }
+
+    /// The clock's room in the island (dock units): its own width, and the System segment's beside it. Every place that lays out
+    /// the clock, the bell or a click on them ([`Self::controls`], [`Self::own_anchor`]) takes it from here, so they all reserve the
+    /// same room the row draws.
+    fn clock_room(&self, cx: &App) -> f32 {
+        if super::host::vertical(cx) {
+            self.vertical_clock_h(cx)
+        } else {
+            plan::clock_width(&self.lines) + if self.sys_shown(cx) { SYS_W } else { 0.0 }
         }
     }
 
@@ -598,7 +645,7 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_width = self.clock_room(cx);
         if self.mon.is_home() {
             let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
             // the "Show desktop" strip after the bell (the last box), the island's full height
@@ -638,7 +685,7 @@ impl RightIsland {
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_w = self.clock_room(cx);
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
@@ -929,6 +976,20 @@ fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement 
         .on_click(|_, _, _| crate::shell::keylayer::toggle_show_desktop())
 }
 
+/// The System segment: CPU and memory on one short line, the network's down and up on the next, in the clock's date size and a muted
+/// tone (dock units; its room in the island is [`SYS_W`]). It is read-only text: a click on it is the clock's, as it stands in the
+/// clock's block.
+fn sys_segment(s: &rf_sysmon::Snapshot, pal: Palette, k: f32) -> gpui::AnyElement {
+    let small = |text: String| div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).child(text);
+    v_flex()
+        .id("dock-sys")
+        .items_start()
+        .text_color(pal.text_secondary().hsla())
+        .child(h_flex().gap(px(plan::RIGHT_GAP * k)).child(small(format!("CPU {:.0}%", s.cpu))).child(small(format!("RAM {:.0}%", s.ram_percent()))))
+        .child(h_flex().gap(px(plan::RIGHT_GAP * k)).child(small(format!("↓{}", s.down_text()))).child(small(format!("↑{}", s.up_text()))))
+        .into_any_element()
+}
+
 /// One of the island's own controls that has a tooltip (`RightIsland::own_hover`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnTip {
@@ -1150,6 +1211,10 @@ impl Render for RightIsland {
 
         // the island's own buttons, in the user's order (none on a secondary monitor's island, and none when the user hid them all)
         let buttons = self.status_buttons(cx);
+        // The System segment stands before the clock, on the home monitor's horizontal dock only (a secondary's island holds the
+        // clock and the bell alone; the narrow column has no room beside it). The clock's width below includes its room.
+        let sys = (home && !vertical).then(|| sys_segment(&self.sys, pal, k));
+        let clock_w = plan::clock_width(&self.lines) + if home && !vertical { SYS_W } else { 0.0 };
         // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
         // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
         // block takes their height, `vertical_clock_h`)
@@ -1173,8 +1238,9 @@ impl Render for RightIsland {
         };
         let clock = v_flex()
             .id("dock-clock")
+            .relative()
             // (the gap after the separator that follows the buttons; without buttons there is no separator)
-            .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
+            .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(clock_w * k)))
             .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
             .h(px(clock_h * k))
             .px(px(plan::CLOCK_PAD / 2.0 * k))
@@ -1184,6 +1250,21 @@ impl Render for RightIsland {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
+            // the System segment at the clock block's start, the time and the date after it: a gap stays between them even with the
+            // longest reading (a rate that outgrows its room is cut, never run into the clock)
+            .when_some(sys, |d, sys| {
+                d.child(
+                    h_flex()
+                        .absolute()
+                        .left(px(plan::CLOCK_PAD / 2.0 * k))
+                        .top_0()
+                        .bottom_0()
+                        .w(px((SYS_W - plan::RIGHT_GAP) * k))
+                        .items_center()
+                        .overflow_hidden()
+                        .child(sys),
+                )
+            })
             .children(clock_lines)
             .when(!vertical, |d| {
                 d.child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
