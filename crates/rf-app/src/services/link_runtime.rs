@@ -21,7 +21,7 @@ use notch_link::transport::{self, Target};
 use notch_link::trusted::TrustedStore;
 use notch_link_proto::{DeviceInfo, Platform};
 
-use crate::services::link_channels::{Channels, Connected, Incoming};
+use crate::services::link_channels::{Channels, Connected, Incoming, ModuleState};
 
 /// The port the phone reaches for pairing (the same as Shadow Notch's).
 pub const LINK_PORT: u16 = 45791;
@@ -186,6 +186,11 @@ impl LinkRuntime {
     /// What came from them since the last call (clipboard, notices, saved files).
     pub fn take_inbox(&self) -> Vec<Incoming> {
         self.channels().take_inbox()
+    }
+
+    /// The last state each module shared over Link.
+    pub fn modules(&self) -> Vec<ModuleState> {
+        self.channels().modules()
     }
 
     /// The newest screen or camera frame, once.

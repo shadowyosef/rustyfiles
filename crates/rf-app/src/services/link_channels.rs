@@ -6,7 +6,7 @@
 //! into the Downloads folder as it arrives, so a big transfer does not sit in
 //! memory and the UI only sees short events.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,14 @@ pub enum Incoming {
     FileSaved(String),
 }
 
+/// One module's last shared state (Monefy's expenses, ...).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleState {
+    pub module: String,
+    pub kind: String,
+    pub payload: serde_json::Value,
+}
+
 /// One paired, connected device.
 #[derive(Clone)]
 pub struct Connected {
@@ -53,6 +61,8 @@ struct Inner {
     frame: Mutex<Option<Arc<RenderImage>>>,
     /// Whether a connected device may move the pointer and type (off by default).
     input_allowed: Arc<AtomicBool>,
+    /// The last state each module shared.
+    modules: Mutex<HashMap<String, ModuleState>>,
     save_dir: PathBuf,
 }
 
@@ -74,6 +84,7 @@ impl Channels {
             inbox: Mutex::new(VecDeque::new()),
             frame: Mutex::new(None),
             input_allowed: Arc::new(AtomicBool::new(false)),
+            modules: Mutex::new(HashMap::new()),
             save_dir,
         }))
     }
@@ -132,6 +143,14 @@ impl Channels {
 
     pub fn set_input_allowed(&self, on: bool) {
         self.0.input_allowed.store(on, Ordering::Relaxed);
+    }
+
+    /// The last state of each module that shared one, by name.
+    pub fn modules(&self) -> Vec<ModuleState> {
+        let map = lock(&self.0.modules);
+        let mut list: Vec<ModuleState> = map.values().cloned().collect();
+        list.sort_by(|a, b| a.module.cmp(&b.module));
+        list
     }
 
     /// Sends `path` to every connected device (offer, chunks, done). Blocking:
@@ -246,6 +265,7 @@ fn dispatch(peer: Arc<Mutex<Peer>>, stop: Arc<AtomicBool>, inner: Arc<Inner>) {
             Some(Message::ModuleSync { module, kind, payload }) => {
                 let short: String = payload.to_string().chars().take(120).collect();
                 push(&inner, Incoming::Notice(format!("{module} · {kind}: {short}")));
+                lock(&inner.modules).insert(module.clone(), ModuleState { module, kind, payload });
             }
             Some(Message::Input { event }) => {
                 if inner.input_allowed.load(Ordering::Relaxed) {

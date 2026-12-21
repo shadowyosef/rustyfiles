@@ -211,6 +211,26 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             .into_any_element(),
         p,
     ));
+    let modules = view.link.modules();
+    if !modules.is_empty() {
+        let mut rows = v_flex().gap_1();
+        for (i, m) in modules.into_iter().enumerate() {
+            let short: String = m.payload.to_string().chars().take(90).collect();
+            rows = rows.child(
+                h_flex()
+                    .id(("link-module", i))
+                    .h(px(28.))
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(m.module.clone()))
+                    .child(div().text_xs().text_color(p.text_secondary).child(m.kind.clone()))
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(p.text_tertiary).truncate().child(short)),
+            );
+        }
+        body = body.child(card(L::Copy, t!("Modules").to_string(), rows.into_any_element(), p));
+    }
     let trusted = view.link.trusted();
     let mut list = v_flex().gap_1();
     if trusted.is_empty() {
