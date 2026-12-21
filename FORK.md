@@ -28,8 +28,9 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   view.rs                    ServicesView (a Location::Service tab)
   header.rs                  Web Share's state, address + copy/open, Start/Stop, Settings, Refresh
   share_page.rs              QR, shared folders, available devices
-  share_client.rs            browsing another device's server (login, roots, list, download)
+  share_client.rs            browsing another device's server (login, roots, list, download, upload)
   remote_page.rs             that device's folders drawn inside the app
+  sync.rs                    folder sync: the setup, the plan (pure, tested) and the run
   link_page.rs               Link's start/stop, code + QR, approval, trusted devices
   link_channels.rs           connected devices: clipboard, files in and out, notices
   input.rs                   the pointer / keyboard a linked device sends (off by default)
@@ -69,17 +70,16 @@ expected: the other 48 languages fall back to English.
   when the whole suite runs in parallel (it passes alone): it is the vendored
   test, not changed here.
 - Link carries pairing, clipboard, files, screen / camera frames, media keys,
-  calls and SMS, and remote input (a switch on the Link page, off by default:
-  a connected device that can move the pointer can do anything the user can).
-  Module sync is shown as a notice only; the relay is not wired in the app.
+  calls and SMS, remote input (a switch, off by default) and a relay setting.
+  Module sync is shown as a notice only.
+- A folder sync is set up from a device's open folder (direction, conflicts,
+  deletions; the exclusions are the usual ones: `.git`, `node_modules`,
+  `target`, `$RECYCLE.BIN`, `System Volume Information`). Its remote side signs
+  in with the page's session; a password-protected device is synced after it is
+  opened in the app once.
 
 ## What is not there yet
 
-- Folder sync over Link: a sync engine of its own (direction, conflicts,
-  deletions, exclusions, a state file), not a channel of an afternoon.
-- The relay: `notch-relay` is in the workspace and `notch_link::transport`
-  speaks it, but both sides need to know the relay's address; the app has no
-  relay setting yet.
 - Opening an HTTPS share inside the app: the self-signed certificate is not
   trusted by the HTTP client. Use the browser, or map a drive.
 - Mapping a drive over HTTPS: Windows WebDAV and the self-signed certificate.
