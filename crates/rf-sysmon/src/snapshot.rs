@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use sysinfo::{Disks, System};
+use sysinfo::{Components, Disks, System};
 
 use crate::net;
 
@@ -50,6 +50,8 @@ impl Snapshot {
 pub struct Monitor {
     sys: System,
     disks: Disks,
+    /// Temperature sensors, where the system has any (Windows: often none without admin).
+    components: Option<Components>,
     last: Option<(Instant, u64, u64)>,
 }
 
@@ -59,7 +61,8 @@ impl Monitor {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         let disks = Disks::new_with_refreshed_list().ok()?;
-        Some(Self { sys, disks, last: None })
+        let components = Components::new_with_refreshed_list().ok();
+        Some(Self { sys, disks, components, last: None })
     }
 
     /// The interfaces Windows has now (for the settings list).
@@ -93,6 +96,10 @@ impl Monitor {
             None => (0., 0., 0, 0),
         };
         self.last = Some((now, down, up));
+        let temperature = self.components.as_mut().and_then(|components| {
+            components.refresh(true);
+            components.iter().filter_map(|c| c.temperature()).reduce(f32::max)
+        });
         Snapshot {
             cpu: self.sys.global_cpu_usage(),
             ram_used: self.sys.used_memory(),
@@ -104,8 +111,7 @@ impl Monitor {
             down_delta,
             up_delta,
             interfaces,
-            // (no sensor is read yet: Windows needs one of its own or admin)
-            temperature: None,
+            temperature,
         }
     }
 }
