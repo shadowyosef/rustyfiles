@@ -373,6 +373,23 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// Signs one device out of the running server.
+    pub(super) fn revoke_session(&mut self, id: String, cx: &mut Context<Self>) {
+        self.runtime.revoke_session(&id);
+        cx.notify();
+    }
+
+    pub(super) fn clear_sessions(&mut self, cx: &mut Context<Self>) {
+        let n = self.runtime.clear_sessions();
+        self.notice = Some(format!("{} ({n})", t!("Signed out")));
+        cx.notify();
+    }
+
+    pub(super) fn clear_audit(&mut self, cx: &mut Context<Self>) {
+        self.runtime.clear_audit();
+        cx.notify();
+    }
+
     /// The QR code of Link's pairing text (made again when the code changes).
     pub(super) fn ensure_link_qr(&mut self) {
         if !self.link.is_running() {

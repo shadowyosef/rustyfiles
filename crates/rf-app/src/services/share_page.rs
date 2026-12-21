@@ -24,6 +24,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         .child(address_card(view, p, cx))
         .child(folders_card(view, p, cx))
         .child(devices_card(view, p, cx))
+        .when(view.runtime.is_running(), |d| d.child(sessions_card(view, p, cx)).child(audit_card(view, p, cx)))
         .into_any_element()
 }
 
@@ -193,4 +194,50 @@ fn devices_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
         .children(view.running_address().map(|a| widgets::button("svc-device-self", t!("Open on your phone"), false, p).on_click(cx.listener(move |_, _, _, _| super::header::open_url(&a)))))
         .into_any_element();
     card("svc-devices", L::Wifi, t!("Available Devices").to_string(), Some(end), list.into_any_element(), p)
+}
+
+/// The devices signed in to the running server, each with a sign-out.
+fn sessions_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let sessions = view.runtime.sessions();
+    let mut rows = v_flex().gap_1();
+    if sessions.is_empty() {
+        rows = rows.child(widgets::empty_state(t!("No device is connected."), p));
+    }
+    for (i, session) in sessions.into_iter().enumerate() {
+        let id = session.id.clone();
+        rows = rows.child(widgets::list_row(
+            ("svc-session", i),
+            L::Monitor,
+            session.peer.clone(),
+            Some(format!("{} · {}", session.agent, session.last_seen.to_rfc3339())),
+            Some(
+                widgets::icon_button(("svc-session-x", i), L::X, "Sign out", p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.revoke_session(id.clone(), cx)))
+                    .into_any_element(),
+            ),
+            p,
+        ));
+    }
+    let end = widgets::button("svc-sessions-clear", t!("Sign out every other device"), false, p)
+        .on_click(cx.listener(|v, _, _, cx| v.clear_sessions(cx)))
+        .into_any_element();
+    card("svc-sessions", L::Monitor, t!("Connected devices").to_string(), Some(end), rows.into_any_element(), p)
+}
+
+/// The running server's newest activity (a bounded in-memory log).
+fn audit_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let audit = view.runtime.audit(12);
+    let mut rows = v_flex().gap_1();
+    if audit.is_empty() {
+        rows = rows.child(widgets::empty_state(t!("No activity yet."), p));
+    }
+    for (i, entry) in audit.into_iter().enumerate() {
+        let title = format!("{} {}", entry.action, entry.path);
+        let note = format!("{} · {}", entry.peer, entry.at);
+        rows = rows.child(widgets::list_row(("svc-audit", i), if entry.ok { L::Check } else { L::X }, title, Some(note), None, p));
+    }
+    let end = widgets::button("svc-audit-clear", t!("Clear"), false, p)
+        .on_click(cx.listener(|v, _, _, cx| v.clear_audit(cx)))
+        .into_any_element();
+    card("svc-audit", L::Check, t!("Activity").to_string(), Some(end), rows.into_any_element(), p)
 }

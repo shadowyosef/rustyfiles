@@ -247,6 +247,32 @@ impl ShareRuntime {
         self.lock().devices.clone()
     }
 
+    /// The devices signed in to the running server (empty when it is stopped).
+    pub fn sessions(&self) -> Vec<share_core::sessions::SessionInfo> {
+        self.lock().server.as_ref().map(|s| s.state.sessions.list()).unwrap_or_default()
+    }
+
+    /// Signs one device out (by the short id the list shows); false when it is gone.
+    pub fn revoke_session(&self, id: &str) -> bool {
+        self.lock().server.as_ref().map(|s| s.state.sessions.revoke_prefix(id, None)).unwrap_or(false)
+    }
+
+    /// Signs out every device; how many.
+    pub fn clear_sessions(&self) -> usize {
+        self.lock().server.as_ref().map(|s| s.state.sessions.clear_except(None)).unwrap_or(0)
+    }
+
+    /// The newest activity of the running server (downloads, writes, logins).
+    pub fn audit(&self, limit: usize) -> Vec<share_core::audit::AuditEntry> {
+        self.lock().server.as_ref().map(|s| s.state.audit.list(limit)).unwrap_or_default()
+    }
+
+    pub fn clear_audit(&self) {
+        if let Some(server) = self.lock().server.as_ref() {
+            server.state.audit.clear();
+        }
+    }
+
     pub fn scanned(&self) -> bool {
         self.lock().scanned
     }
