@@ -116,10 +116,14 @@ fn address_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
             )
             .into_any_element()
     } else {
-        div()
-            .text_sm()
-            .text_color(p.text_secondary)
-            .child(t!("Start the server and open its address (or scan the QR code) on the phone."))
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().text_color(p.text_secondary).child(t!("Start the server and open its address (or scan the QR code) on the phone.")))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(widgets::button("svc-firewall", t!("Allow on the network"), false, p).on_click(cx.listener(|v, _, _, cx| v.request_firewall(cx)))),
+            )
             .into_any_element()
     };
     card("svc-address", L::Server, t!("Web Share").to_string(), Some(widgets::status(running, p).into_any_element()), body, p)

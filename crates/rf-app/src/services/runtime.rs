@@ -278,7 +278,19 @@ impl ShareRuntime {
     pub fn stop(&self) {
         let server = self.lock().server.take();
         if let Some(mut server) = server {
+            let port = server.port();
             server.stop();
+            // The listening socket is closed by the server's thread, but a request thread can hold it
+            // a moment more: the next Start would fail with 10048 if it were not waited for here.
+            for _ in 0..50 {
+                match std::net::TcpListener::bind(("0.0.0.0", port)) {
+                    Ok(probe) => {
+                        drop(probe);
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                }
+            }
         }
     }
 
