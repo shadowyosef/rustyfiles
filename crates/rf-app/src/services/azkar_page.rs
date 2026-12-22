@@ -99,8 +99,8 @@ fn header(p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
                         .child(div().text_xs().text_color(p.text_secondary).truncate().child(t!("Adhkar, tasbih, routines and reminders"))),
                 )
                 .child(div().flex_1())
-                .child(widgets::button("azkar-preview", t!("Test"), false, p).on_click(cx.listener(|_, _, _, cx| {
-                    super::azkar_island::preview(cx);
+                .child(widgets::button("azkar-preview", t!("Test"), false, p).on_click(cx.listener(|_, _, window, cx| {
+                    super::azkar_island::preview(window, cx);
                 })))
                 .child(
                     widgets::button("azkar-settings", t!("Settings"), false, p)
@@ -455,6 +455,7 @@ impl ServicesView {
 
     /// The Azkar settings dialog (the app's own prompt, with our form in it).
     pub(super) fn open_azkar_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("services: opening the Azkar settings");
         let settings = self.azkar_store.settings.clone();
         let slot = Rc::new(RefCell::new(None));
         let body = azkar_forms::body(settings, slot.clone());

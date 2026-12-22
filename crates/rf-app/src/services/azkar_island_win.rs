@@ -12,6 +12,7 @@ use gpui_kit::*;
 use rf_azkar::Settings;
 use rf_win::dock::layout::Rect;
 
+use crate::prompt;
 use crate::services::azkar_runtime;
 use crate::t;
 use crate::theme::Palette;
@@ -128,25 +129,40 @@ fn close(cx: &mut App) {
 
 /// The Test button: shows the island with a sample reminder, in the current place, scale,
 /// seconds and sound. The window is made first when this run has none yet.
-pub fn preview(cx: &mut App) {
-    let show = |cx: &mut App| {
-        let Some(hwnd) = ensure_window(cx, true) else { return };
-        style_popup(Some(hwnd));
-        let handle = cx.global::<IslandWindow>().window;
-        let _ = handle.update(cx, |island, _, cx| {
-            island.queue.push(Due { target: String::new(), name: t!("This is how a reminder looks").to_string() });
-            if island.queue.current.is_none() {
-                island.show_next(cx);
-            }
-            cx.notify();
-        });
-    };
+pub fn preview(window: &mut Window, cx: &mut App) {
     if cx.has_global::<IslandWindow>() {
-        show(cx);
+        show_sample(cx);
         return;
     }
+    let owner = window.window_handle();
     // A window is opened from a task: the click's own update must not re-enter the window layer.
-    cx.spawn(async move |cx| cx.update(show)).detach();
+    cx.spawn(async move |cx| {
+        let hwnd = cx.update(|cx| ensure_window(cx, true));
+        // Outside the app update: make_popup sends messages the toolkit answers by borrowing the app.
+        style_popup(hwnd);
+        if cx.update(|cx| cx.has_global::<IslandWindow>()) {
+            cx.update(show_sample);
+            return;
+        }
+        // No island window could be made: the button still has to say something.
+        log::warn!("azkar island: the preview could not open a window");
+        let _ = cx.update_window(owner, |_, window, cx| {
+            prompt::notice(t!("Azkar"), t!("The reminder island could not be opened").to_string(), window, cx);
+        });
+    })
+    .detach();
+}
+
+/// Puts the sample reminder on the island and shows it.
+fn show_sample(cx: &mut App) {
+    let Some(handle) = cx.try_global::<IslandWindow>().map(|w| w.window) else { return };
+    let _ = handle.update(cx, |island, _, cx| {
+        island.queue.push(Due { target: String::new(), name: t!("This is how a reminder looks").to_string() });
+        if island.queue.current.is_none() {
+            island.show_next(cx);
+        }
+        cx.notify();
+    });
 }
 
 struct AzkarIsland {

@@ -292,6 +292,12 @@ fn show_inner(
     crate::hover_tip::dismiss(cx);
     let restore = window.focused(cx);
     let parts = Parts { title: title.into(), message, input, masked, multiline, choices, checks, buttons, rich, side, body, default };
+    if cx.try_global::<Host>().is_some_and(|h| h.0.is_some()) {
+        // One dialog at a time: a prompt opened from inside another dialog's button replaces it (the
+        // next one is normally opened with window.defer, once the first is closed).
+        log::warn!("prompt: {} replaces the dialog that is open", parts.title.as_ref());
+        take_previous(cx);
+    }
     // on HyperGlass the dialog is a window of its own on the same glass: a dialog drawn inside the window can
     // only be a plain card over it. The same when the window could not hold a card above other programs' windows:
     // the desktop's cover window is below every one of them, so a delete asked there would sink under whatever
@@ -303,11 +309,22 @@ fn show_inner(
         show_windowed(parts, restore, owner_hwnd, buried, window, cx);
         return;
     }
+    log::info!("prompt: the dialog is drawn in the window that asked");
     let view = make_view(parts, None, window, cx);
     snap_pointer(&view, window, cx);
     focus_view(&view, window, cx);
     cx.set_global(Host(Some((window.window_handle(), view, restore, None))));
     window.refresh();
+}
+
+/// Takes the open dialog away before a new one replaces it: the dialog on screen would otherwise
+/// stay with nothing left to answer it (its window has no Host any more).
+fn take_previous(cx: &mut App) {
+    let Some((_, _, _, popup)) = cx.try_global::<Host>().and_then(|h| h.0.clone()) else { return };
+    cx.set_global(Host(None));
+    if let Some(popup) = popup {
+        let _ = popup.update(cx, |_, window, _| window.remove_window());
+    }
 }
 
 /// What a dialog is made of (see [`show_inner`]).
@@ -362,7 +379,12 @@ fn show_windowed(parts: Parts, restore: Option<FocusHandle>, owner_hwnd: isize, 
     };
     let made: Rc<std::cell::RefCell<Option<Entity<DialogView>>>> = Rc::default();
     let got = made.clone();
+    // The dialog's parts stay here until the window's build takes them: a window that could not
+    // be opened then falls back to a card inside the window that asked, never to nothing.
+    let held: Rc<std::cell::RefCell<Option<Parts>>> = Rc::new(std::cell::RefCell::new(Some(parts)));
+    let take = held.clone();
     let opened = cx.open_window_sync(opts, move |w, cx| {
+        let parts = take.borrow_mut().take().expect("the dialog's parts are taken once");
         let hwnd = crate::look::window::hwnd_of(w);
         rf_win::window::set_dark_mode(hwnd, dark);
         rf_win::window::set_owner(hwnd, owner_hwnd);
@@ -386,16 +408,23 @@ fn show_windowed(parts: Parts, restore: Option<FocusHandle>, owner_hwnd: isize, 
         *got.borrow_mut() = Some(view.clone());
         view
     });
-    let view = made.borrow_mut().take();
-    match (opened, view) {
-        (Ok(handle), Some(view)) => {
-            cx.set_global(Host(Some((owner, view, restore, Some(handle.into())))));
-            window.refresh();
-        }
-        (r, _) => {
-            if let Err(e) = r {
-                log::warn!("dialog window: {e:#}");
+    match opened {
+        Ok(handle) => match made.borrow_mut().take() {
+            Some(view) => {
+                log::info!("prompt: the dialog is its own window");
+                cx.set_global(Host(Some((owner, view, restore, Some(handle.into())))));
+                window.refresh();
             }
+            None => log::warn!("prompt: the dialog window opened without a view"),
+        },
+        Err(e) => {
+            log::warn!("prompt: no dialog window ({e:#}); it is drawn in the window that asked");
+            let Some(parts) = held.borrow_mut().take() else { return };
+            let view = make_view(parts, None, window, cx);
+            snap_pointer(&view, window, cx);
+            focus_view(&view, window, cx);
+            cx.set_global(Host(Some((window.window_handle(), view, restore, None))));
+            window.refresh();
         }
     }
 }
@@ -559,7 +588,11 @@ pub fn current(window: &Window, cx: &App) -> Option<AnyElement> {
 }
 
 pub fn close(window: &mut Window, cx: &mut App) {
-    let Some(Some((owner, _, restore, popup))) = cx.try_global::<Host>().map(|h| h.0.clone()) else { return };
+    let Some(Some((owner, _, restore, popup))) = cx.try_global::<Host>().map(|h| h.0.clone()) else {
+        // A button closed a dialog but none was open: the one on screen was replaced under it.
+        log::warn!("prompt: close with no dialog open");
+        return;
+    };
     cx.set_global(Host(None));
     let here = window.window_handle();
     if let Some(popup) = popup {
@@ -631,7 +664,14 @@ impl DialogView {
             None => run(value, window, cx),
         };
         match r {
-            Ok(()) => close(window, cx),
+            Ok(()) => {
+                // A button may have opened the next dialog already: close only the one this press is in.
+                let mine = cx.entity();
+                let current = cx.try_global::<Host>().and_then(|h| h.0.as_ref()).map(|(_, view, _, _)| view.clone());
+                if current.as_ref() == Some(&mine) {
+                    close(window, cx);
+                }
+            }
             Err(e) => {
                 self.error = (!e.is_empty()).then(|| e.into());
                 cx.notify();

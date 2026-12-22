@@ -133,6 +133,7 @@ fn switch(
 /// own window and handed back through `slot`.
 pub fn body(settings: Settings, slot: Rc<RefCell<Option<Entity<AzkarForm>>>>) -> prompt::MakeBody {
     Box::new(move |_submit, _window, cx| {
+        log::info!("services: the Azkar settings form is made");
         let form = cx.new(|_| AzkarForm::new(settings.clone()));
         *slot.borrow_mut() = Some(form.clone());
         let keys: Rc<dyn Fn(&Window, &App) -> bool> = Rc::new(|_, _| false);

@@ -305,6 +305,7 @@ impl ServicesView {
 
     /// The settings dialog (the app's own prompt, with our form in it).
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("services: opening the Web Share settings");
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let body = forms::body(self.prefs.clone(), slot.clone());
         let runtime = self.runtime.clone();
@@ -633,25 +634,28 @@ impl ServicesView {
                     }
                     let me = me.clone();
                     let to = number.clone();
-                    prompt::show(
-                        format!("{}: {number}", t!("The message")),
-                        None,
-                        Some((String::new(), String::new())),
-                        vec![
-                            Button::new(t!("Send"), Kind::Primary, move |text, _, cx| {
-                                let text = text.unwrap_or_default();
-                                let _ = me.update(cx, |v, cx| {
-                                    let n = v.link.send_sms(&to, &text);
-                                    v.notice = Some(format!("{} ({n})", t!("Message sent")));
-                                    cx.notify();
-                                });
-                                Ok(())
-                            }),
-                            Button::cancel(),
-                        ],
-                        window,
-                        cx,
-                    );
+                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
+                    window.defer(cx, move |window, cx| {
+                        prompt::show(
+                            format!("{}: {number}", t!("The message")),
+                            None,
+                            Some((String::new(), String::new())),
+                            vec![
+                                Button::new(t!("Send"), Kind::Primary, move |text, _, cx| {
+                                    let text = text.unwrap_or_default();
+                                    let _ = me.update(cx, |v, cx| {
+                                        let n = v.link.send_sms(&to, &text);
+                                        v.notice = Some(format!("{} ({n})", t!("Message sent")));
+                                        cx.notify();
+                                    });
+                                    Ok(())
+                                }),
+                                Button::cancel(),
+                            ],
+                            window,
+                            cx,
+                        );
+                    });
                     Ok(())
                 }),
                 Button::cancel(),
@@ -708,6 +712,7 @@ impl ServicesView {
 
     /// The relay address (for pairing when the two devices are not on one network).
     pub(super) fn ask_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("services: opening the Link relay settings");
         let me = cx.entity().downgrade();
         let current = self.link.relay();
         prompt::show(

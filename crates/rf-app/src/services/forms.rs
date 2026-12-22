@@ -262,6 +262,7 @@ fn check_row(id: &'static str, on: bool, label: String, p: &Palette) -> Stateful
 /// and handed back through `slot` for the dialog's buttons.
 pub fn body(prefs: Prefs, slot: Rc<RefCell<Option<Entity<SettingsForm>>>>) -> crate::prompt::MakeBody {
     Box::new(move |_submit, window, cx| {
+        log::info!("services: the Web Share settings form is made");
         let form = cx.new(|cx| SettingsForm::new(&prefs, window, cx));
         *slot.borrow_mut() = Some(form.clone());
         let keys_form = form.clone();

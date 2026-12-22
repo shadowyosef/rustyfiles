@@ -114,11 +114,11 @@ pub fn started(cx: &App) -> bool {
 ///
 /// The island is previewed even when it is switched off: a test has to show at once, and the toast
 /// may not be available at all (a source build has no Start menu shortcut for it).
-pub fn preview(cx: &mut App) {
+pub fn preview(window: &mut gpui_kit::Window, cx: &mut App) {
     #[cfg(windows)]
-    win::preview(cx);
+    win::preview(window, cx);
     #[cfg(not(windows))]
-    let _ = cx;
+    let _ = (window, cx);
 }
 
 /// One beep with the reminder's sound (the test beside the Sound setting).

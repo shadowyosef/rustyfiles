@@ -64,6 +64,7 @@ Keep this list exact: every rebase reads it.
 | `crates/rf-app/src/lib.rs` | `mod services;`, and one line at main start: `azkar_island::autostart(cx)` |
 | `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
+| `crates/rf-app/src/prompt.rs` | one dialog at a time: a prompt opened over another takes it away, and a press closes only its own dialog |
 | `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` (Web Share, Link, System, Azkar) |
 | `crates/rf-app/locales/ar.json` | the Arabic texts of the Services page, appended as id → text |
 

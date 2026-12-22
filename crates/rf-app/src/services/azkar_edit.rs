@@ -28,7 +28,9 @@ impl ServicesView {
                     if text.is_empty() {
                         return Err(t!("A text is needed").to_string());
                     }
-                    ask_item_count(me.clone(), kind, text, None, 1, window, cx);
+                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
+                    let me = me.clone();
+                    window.defer(cx, move |window, cx| ask_item_count(me, kind, text, None, 1, window, cx));
                     Ok(())
                 }),
                 Button::cancel(),
@@ -57,7 +59,9 @@ impl ServicesView {
                     if text.is_empty() {
                         return Err(t!("A text is needed").to_string());
                     }
-                    ask_item_count(me.clone(), kind, text, Some(id.clone()), count, window, cx);
+                    // After this dialog is closed (see new_dhikr).
+                    let (me, id) = (me.clone(), id.clone());
+                    window.defer(cx, move |window, cx| ask_item_count(me, kind, text, Some(id), count, window, cx));
                     Ok(())
                 }),
                 Button::cancel(),
@@ -190,7 +194,9 @@ impl ServicesView {
                     let Some((target, name)) = found else {
                         return Err(t!("No dhikr or routine has that name").to_string());
                     };
-                    ask_reminder_minutes(me.clone(), target, name, window, cx);
+                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
+                    let me = me.clone();
+                    window.defer(cx, move |window, cx| ask_reminder_minutes(me, target, name, window, cx));
                     Ok(())
                 }),
                 Button::cancel(),
@@ -265,7 +271,10 @@ fn ask_reminder_minutes(me: WeakEntity<ServicesView>, target: String, name: Stri
                     .trim()
                     .parse()
                     .map_err(|_| t!("A number of minutes is needed").to_string())?;
-                ask_reminder_times(me2.clone(), target.clone(), name.clone(), minutes, window, cx);
+                // After this dialog is closed (see add_reminder).
+                let me = me2.clone();
+                let (target, name) = (target.clone(), name.clone());
+                window.defer(cx, move |window, cx| ask_reminder_times(me, target, name, minutes, window, cx));
                 Ok(())
             }),
             Button::cancel(),

@@ -49,6 +49,12 @@ enum Side {
     B,
 }
 
+/// Opens the wizard's next step after the current dialog is closed: a prompt opened inside a
+/// button handler would be the one that handler's own dialog closes on its way out (prompt::press).
+fn after(window: &mut Window, cx: &mut App, step: impl FnOnce(&mut Window, &mut App) + 'static) {
+    window.defer(cx, step);
+}
+
 pub(super) fn start_new(view: &mut ServicesView, window: &mut Window, cx: &mut Context<ServicesView>) {
     let me = cx.entity().downgrade();
     ask_name(me, Draft::new(&view.sync_jobs), window, cx);
@@ -70,7 +76,8 @@ fn ask_name(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window, cx:
             Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
                 let mut draft = draft.clone();
                 draft.job.name = text.unwrap_or_default().trim().to_string();
-                ask_folder(me.clone(), draft, Side::A, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_folder(me, draft, Side::A, window, cx));
                 Ok(())
             }),
             Button::cancel(),
@@ -116,10 +123,11 @@ fn ask_folder(me: WeakEntity<ServicesView>, draft: Draft, side: Side, window: &m
                         draft.job.b = path;
                     }
                 }
-                match side {
-                    Side::A => ask_folder(next.0.clone(), draft, Side::B, window, cx),
-                    Side::B => ask_mode(next.0.clone(), draft, window, cx),
-                }
+                let me = next.0.clone();
+                after(window, cx, move |window, cx| match side {
+                    Side::A => ask_folder(me, draft, Side::B, window, cx),
+                    Side::B => ask_mode(me, draft, window, cx),
+                });
                 Ok(())
             }),
             Button::cancel(),
@@ -183,7 +191,8 @@ fn ask_mode(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window, cx:
                     2 => Mode::Backup,
                     _ => Mode::TwoWay,
                 };
-                ask_schedule(me.clone(), draft, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_schedule(me, draft, window, cx));
                 Ok(())
             }),
             Button::cancel(),
@@ -213,15 +222,15 @@ fn ask_schedule(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window,
         }],
         vec![
             Button::new(t!("Next"), PromptKind::Primary, move |_, window, cx| {
-                let mut draft = draft.clone();
-                match chosen.get() {
-                    2 => ask_minutes(me.clone(), draft, window, cx),
-                    3 => ask_time(me.clone(), draft, window, cx),
+                let (me, mut draft, chosen) = (me.clone(), draft.clone(), chosen.clone());
+                after(window, cx, move |window, cx| match chosen.get() {
+                    2 => ask_minutes(me, draft, window, cx),
+                    3 => ask_time(me, draft, window, cx),
                     n => {
                         draft.job.schedule = if n == 1 { Schedule::Watch } else { Schedule::Manual };
-                        ask_conflict(me.clone(), draft, window, cx);
+                        ask_conflict(me, draft, window, cx);
                     }
-                }
+                });
                 Ok(())
             }),
             Button::cancel(),
@@ -249,7 +258,8 @@ fn ask_minutes(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window, 
                 }
                 let mut draft = draft.clone();
                 draft.job.schedule = Schedule::Interval { minutes };
-                ask_conflict(me.clone(), draft, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_conflict(me, draft, window, cx));
                 Ok(())
             }),
             Button::cancel(),
@@ -277,7 +287,8 @@ fn ask_time(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window, cx:
                 }
                 let mut draft = draft.clone();
                 draft.job.schedule = Schedule::Daily { at: sync_forms::local_to_engine(&at) };
-                ask_conflict(me.clone(), draft, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_conflict(me, draft, window, cx));
                 Ok(())
             }),
             Button::cancel(),
@@ -312,7 +323,8 @@ fn ask_conflict(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Window,
                     2 => Conflict::Skip,
                     _ => Conflict::KeepNewest,
                 };
-                ask_exclusions(me.clone(), draft, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_exclusions(me, draft, window, cx));
                 Ok(())
             }),
             Button::cancel(),
@@ -332,7 +344,8 @@ fn ask_exclusions(me: WeakEntity<ServicesView>, draft: Draft, window: &mut Windo
             Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
                 let mut draft = draft.clone();
                 draft.job.exclusions = sync_forms::parse_exclusions(&text.unwrap_or_default());
-                ask_options(me.clone(), draft, window, cx);
+                let me = me.clone();
+                after(window, cx, move |window, cx| ask_options(me, draft, window, cx));
                 Ok(())
             }),
             Button::cancel(),
