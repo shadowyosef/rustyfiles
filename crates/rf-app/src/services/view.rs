@@ -22,8 +22,8 @@ use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
 use super::{
-    azkar_island, azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, system_forms,
-    system_page, system_runtime,
+    azkar_island, azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, sync_page,
+    sync_runtime, system_forms, system_page, system_runtime,
 };
 
 pub struct ServicesView {
@@ -72,6 +72,12 @@ pub struct ServicesView {
     pub(super) current: Option<(String, usize)>,
     /// The Azkar page's search box (made on its first draw: an input needs a window).
     pub(super) azkar_search: Option<Entity<InputState>>,
+    /// The folder-sync service: its runtime, the jobs and states the page
+    /// draws, and the job whose log is open.
+    pub(super) sync: sync_runtime::SyncRuntime,
+    pub(super) sync_jobs: Vec<rf_sync::Job>,
+    pub(super) sync_states: HashMap<String, sync_runtime::RunState>,
+    pub(super) sync_log_open: Option<String>,
     _watch: Task<()>,
 }
 
@@ -123,6 +129,16 @@ impl ServicesView {
                         changed = true;
                     }
                 }
+                // The sync runs happen on the runtime's threads: this reads what changed twice a second.
+                if v.service == "sync" {
+                    let jobs = v.sync.jobs();
+                    let states = v.sync.states();
+                    if jobs != v.sync_jobs || states != v.sync_states {
+                        v.sync_jobs = jobs;
+                        v.sync_states = states;
+                        changed = true;
+                    }
+                }
                 // (with the reminder island running it shows the due ones: this notice would mark them fired first and take them from it)
                 if v.service == "azkar" && !azkar_island::started(cx) {
                     let now = azkar_runtime::now_minutes();
@@ -154,6 +170,10 @@ impl ServicesView {
         });
         let azkar = azkar_runtime::runtime().clone();
         let azkar_store = azkar.store();
+        // Making the runtime starts the sync scheduler (once for the app run).
+        let sync = sync_runtime::runtime().clone();
+        let sync_jobs = sync.jobs();
+        let sync_states = sync.states();
         let mut view = Self {
             service,
             runtime,
@@ -188,6 +208,10 @@ impl ServicesView {
             azkar_store,
             current: None,
             azkar_search: None,
+            sync,
+            sync_jobs,
+            sync_states,
+            sync_log_open: None,
             _watch: watch,
         };
         view.ensure_qr();
@@ -205,6 +229,7 @@ impl ServicesView {
             "link" => t!("Link").to_string(),
             "system" => t!("System").to_string(),
             "azkar" => t!("Azkar").to_string(),
+            "sync" => t!("Sync").to_string(),
             other => other.to_string(),
         }
     }
@@ -1308,6 +1333,7 @@ impl Render for ServicesView {
             }
             "system" => system_page::render(self, &p, cx),
             "azkar" => azkar_page::render(self, &p, window, cx),
+            "sync" => sync_page::render(self, &p, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };

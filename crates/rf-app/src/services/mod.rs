@@ -12,6 +12,10 @@
 //! Azkar (`Location::Service("azkar")`) is the `rf_azkar` engine with a page
 //! here: `azkar_runtime` keeps its store, `azkar_page` draws it and
 //! `azkar_forms` is its settings dialog.
+//!
+//! Sync (`Location::Service("sync")`) is the `rf_sync` engine with a page
+//! here: `sync_runtime` keeps its jobs and runs them on a schedule,
+//! `sync_page` draws them and `sync_wizard` is the Add / Edit wizard.
 
 pub mod azkar_edit;
 pub mod azkar_forms;
@@ -31,6 +35,10 @@ pub mod runtime;
 pub mod share_client;
 pub mod share_page;
 pub mod sync;
+pub mod sync_forms;
+pub mod sync_page;
+pub mod sync_runtime;
+pub mod sync_wizard;
 pub mod system_forms;
 pub mod system_page;
 pub mod system_runtime;
