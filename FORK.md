@@ -60,7 +60,7 @@ Keep this list exact: every rebase reads it.
 | File | What is ours |
 |---|---|
 | `Cargo.toml` | `crates/rf-services` in `members`, and the workspace dependency |
-| `crates/rf-app/Cargo.toml` | `share-core`, `notch-link`, `notch-link-proto`, `rf-sysmon`, `rf-azkar` and `qrcode` |
+| `crates/rf-app/Cargo.toml` | `share-core`, `rf-sysmon`, `rf-azkar`, `rf-device-sync` and `qrcode` |
 | `crates/rf-app/src/lib.rs` | `mod services;`, and one line at main start: `azkar_island::autostart(cx)` |
 | `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
@@ -84,6 +84,9 @@ expected: the other 48 languages fall back to English.
 - Link carries pairing, clipboard, files, screen / camera frames, media keys,
   calls and SMS, remote input (a switch, off by default) and a relay setting.
   Module sync is shown as a notice only.
+- Device Sync (`rf-device-sync`) is the fork's own protocol: PIN pairing, a
+  token after it, shared folders read and written both ways, and clipboard
+  texts both ways (sensitive ones never logged or stored on disk).
 - A folder sync is set up from a device's open folder (direction, conflicts,
   deletions; the exclusions are the usual ones: `.git`, `node_modules`,
   `target`, `$RECYCLE.BIN`, `System Volume Information`). Its remote side signs
