@@ -1,0 +1,20 @@
+[package]
+name = "rf-device-sync"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Shared core of Device Sync: the same crate runs inside rustyfiles on Windows
+# and inside Shadow Notch on Android, so it must not depend on a host app, a
+# UI kit or a platform-specific crate. std networking with threads only.
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+base64 = "0.22"
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

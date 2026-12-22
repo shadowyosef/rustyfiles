@@ -1,0 +1,229 @@
+//! Loopback tests: two real peers over TCP, real temp folders.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use rf_device_sync::{Client, ClipboardText, Event, Peer, Server, ServerHandle, Settings};
+
+/// One running server with its shared folder, events and clipboard callbacks.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    handle: ServerHandle,
+    events: Arc<Mutex<Vec<Event>>>,
+    clips: Arc<Mutex<Vec<ClipboardText>>>,
+    port: u16,
+}
+
+impl Fixture {
+    fn start(allow_write: bool, allow_clipboard: bool, pin: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shared");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("hello.txt"), b"hello device sync").unwrap();
+        fs::write(root.join("sub").join("nested.bin"), vec![7u8; 150_000]).unwrap();
+        let settings = Settings {
+            port: 0,
+            name: "test-server".into(),
+            roots: vec![root.clone()],
+            allow_write,
+            allow_clipboard,
+            pin: pin.into(),
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let clips = Arc::new(Mutex::new(Vec::new()));
+        let raised = Arc::clone(&events);
+        let received = Arc::clone(&clips);
+        let handle = Server::start(
+            settings,
+            move |event| raised.lock().unwrap().push(event),
+            move |clip| received.lock().unwrap().push(clip),
+        )
+        .unwrap();
+        let port = handle.port();
+        Self {
+            _dir: dir,
+            root,
+            handle,
+            events,
+            clips,
+            port,
+        }
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(("127.0.0.1", self.port), Peer::local("test-client")).unwrap()
+    }
+
+    fn paired(&self, pin: &str) -> Client {
+        let mut client = self.client();
+        client.pair(pin).unwrap();
+        client
+    }
+
+    fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn clips(&self) -> Vec<ClipboardText> {
+        self.clips.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.handle.stop();
+    }
+}
+
+#[test]
+fn pairs_with_the_right_pin_and_refuses_a_wrong_one() {
+    let fixture = Fixture::start(false, false, "246810");
+    let mut client = fixture.client();
+    assert!(client.pair("000000").is_err());
+    let peer = client.pair("246810").unwrap();
+    assert_eq!(peer.name, "test-server");
+    assert_eq!(client.peer().name, "test-server");
+    assert!(client.token().is_some());
+    // The paired connection works right away.
+    assert_eq!(client.roots().unwrap().len(), 1);
+}
+
+#[test]
+fn lists_a_shared_folder() {
+    let fixture = Fixture::start(false, false, "111111");
+    let mut client = fixture.paired("111111");
+    let roots = client.roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].label, "shared");
+
+    let entries = client.list("shared").unwrap();
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert!(names.contains(&"hello.txt"));
+    assert!(names.contains(&"sub"));
+    // Folders come first.
+    assert!(entries[0].dir);
+
+    let sub = client.list("shared/sub").unwrap();
+    assert_eq!(sub.len(), 1);
+    assert_eq!(sub[0].name, "nested.bin");
+    assert_eq!(sub[0].size, 150_000);
+    assert!(!sub[0].dir);
+}
+
+#[test]
+fn reads_a_file_to_another_path() {
+    let fixture = Fixture::start(false, false, "222222");
+    let mut client = fixture.paired("222222");
+    let dest = fixture._dir.path().join("copy").join("hello.txt");
+    let size = client.read_to_file("shared/hello.txt", &dest).unwrap();
+    assert_eq!(size, b"hello device sync".len() as u64);
+    assert_eq!(fs::read(&dest).unwrap(), b"hello device sync");
+
+    // A big file crosses several chunks intact.
+    let nested = fixture._dir.path().join("nested.bin");
+    let size = client
+        .read_to_file("shared/sub/nested.bin", &nested)
+        .unwrap();
+    assert_eq!(size, 150_000);
+    assert_eq!(fs::read(&nested).unwrap(), vec![7u8; 150_000]);
+}
+
+#[test]
+fn writes_when_allowed_and_is_refused_when_not() {
+    let allowed = Fixture::start(true, false, "333333");
+    let mut client = allowed.paired("333333");
+    let local = allowed._dir.path().join("upload.txt");
+    fs::write(&local, b"from the client").unwrap();
+    client
+        .write_file("shared/incoming/upload.txt", &local)
+        .unwrap();
+    assert_eq!(
+        fs::read(allowed.root.join("incoming").join("upload.txt")).unwrap(),
+        b"from the client"
+    );
+
+    let refused = Fixture::start(false, false, "444444");
+    let mut client = refused.paired("444444");
+    assert!(client.write_file("shared/upload.txt", &local).is_err());
+    assert!(!refused.root.join("upload.txt").exists());
+}
+
+#[test]
+fn refuses_paths_that_escape_the_root() {
+    let fixture = Fixture::start(false, false, "555555");
+    let mut client = fixture.paired("555555");
+    assert!(client.list("shared/..").is_err());
+    assert!(client.list("shared/../shared").is_err());
+    assert!(client.list("shared/C:/Windows").is_err());
+    assert!(client.list("no-such-root").is_err());
+    let dest = fixture._dir.path().join("escaped.txt");
+    assert!(client.read_to_file("shared/../secret.txt", &dest).is_err());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn the_token_is_needed_after_pairing() {
+    let fixture = Fixture::start(false, false, "666666");
+    let first = fixture.paired("666666");
+    let token = first.token().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    // A fresh connection knows nothing until it proves the token.
+    let mut fresh = fixture.client();
+    assert!(fresh.roots().is_err());
+
+    // A wrong token closes the connection.
+    let mut wrong = fixture.client();
+    assert!(wrong.auth("deadbeef").is_err());
+
+    let mut right = fixture.client();
+    right.auth(&token).unwrap();
+    assert_eq!(right.roots().unwrap().len(), 1);
+}
+
+#[test]
+fn clipboard_arrives_marked_in_both_directions() {
+    let fixture = Fixture::start(false, true, "777777");
+    let mut client = fixture.paired("777777");
+
+    client.send_clipboard("plain text").unwrap();
+    client.send_clipboard_marked("hunter2", true).unwrap();
+    let clips = fixture.clips();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0], ClipboardText::new("plain text", false));
+    assert_eq!(clips[1], ClipboardText::new("hunter2", true));
+    assert!(!format!("{:?}", clips[1]).contains("hunter2"));
+
+    // Server -> client, through the broadcast to paired connections.
+    assert_eq!(fixture.handle.send_clipboard("from the server"), 1);
+    assert_eq!(
+        client.recv_clipboard().unwrap(),
+        ClipboardText::new("from the server", false)
+    );
+    assert_eq!(fixture.handle.send_clipboard_marked("one-time", true), 1);
+    let item = client.recv_clipboard().unwrap();
+    assert_eq!(item.text, "one-time");
+    assert!(item.sensitive);
+
+    // The rings keep what was received, newest first, without persistence.
+    let history = client.clipboard_history();
+    assert_eq!(history[0].text, "one-time");
+    assert_eq!(history[1].text, "from the server");
+    assert_eq!(fixture.handle.clipboard_history().len(), 2);
+}
+
+#[test]
+fn clipboard_is_refused_when_disallowed() {
+    let fixture = Fixture::start(false, false, "888888");
+    let mut client = fixture.paired("888888");
+    assert!(client.send_clipboard("nope").is_err());
+    assert!(fixture.clips().is_empty());
+    assert!(
+        fixture
+            .events()
+            .iter()
+            .all(|event| !matches!(event, Event::Error { .. }))
+    );
+}
