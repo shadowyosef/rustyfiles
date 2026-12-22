@@ -146,6 +146,7 @@ mod share;
 mod taskbar_preview;
 #[cfg(windows)]
 mod update_splash;
+mod shelf_send;
 mod shelf_view;
 mod status_center;
 mod stopped_drives;

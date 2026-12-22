@@ -28,11 +28,18 @@ impl EventEmitter<ShelfEvent> for ShelfView {}
 pub struct ShelfView {
     shelf: Shelf,
     _prune: Option<Task<()>>,
+    /// The Device Sync send running now, and its last lines (see `shelf_send`).
+    pub(crate) send: crate::shelf_send::SendState,
 }
 
 impl ShelfView {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { shelf: Shelf::default(), _prune: None }
+        Self { shelf: Shelf::default(), _prune: None, send: crate::shelf_send::SendState::default() }
+    }
+
+    /// The items on the Shelf: what a send to another device takes.
+    pub(crate) fn items(&self) -> Vec<PathBuf> {
+        self.shelf.items().to_vec()
     }
 
     pub fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
@@ -214,10 +221,29 @@ impl Render for ShelfView {
                     cx.emit(ShelfEvent::Transfer(Transfer::Move, items));
                 }
             })))
+            .child(Self::button("shelf-send", crate::t!("Send to device"), L::Monitor, &p, false).on_click(cx.listener(|this, _, window, cx| {
+                this.open_send(window, cx);
+            })))
             .child(Self::button("shelf-clear", crate::t!("Temizle"), L::Trash, &p, false).on_click(cx.listener(|this, _, _, cx| {
                 this.shelf.clear();
                 cx.notify();
             })));
+
+        // The send's last lines stay under the actions: the notice of the end may be missed (another dialog open, or
+        // the prompt closed), and a failed file must not disappear with it. Short forms only: the prompt has them all.
+        let send_note = (!empty).then(|| {
+            self.send.notice.clone().filter(|note| !note.is_empty()).map(|note| {
+                v_flex()
+                    .gap_0p5()
+                    .child(div().text_xs().text_color(p.text_secondary).child(crate::rtl::display_text(&note)))
+                    .children(self.send.errors.iter().take(4).map(|error| {
+                        div().text_xs().text_color(p.danger).child(crate::rtl::display_text(error))
+                    }))
+                    .when(self.send.errors.len() > 4, |d| d.child(div().text_xs().text_color(p.text_tertiary).child(format!("+{}", self.send.errors.len() - 4))))
+                    .into_any_element()
+            })
+        });
+        let send_note = send_note.flatten();
 
         // files and folders dropped here go on the Shelf (issue 454: only the menu and Ctrl+Shift+S put them there); the panel shows
         // it takes them while they are over it
@@ -239,5 +265,6 @@ impl Render for ShelfView {
             .child(header)
             .child(body)
             .when(!empty, |d| d.child(actions))
+            .children(send_note)
     }
 }
