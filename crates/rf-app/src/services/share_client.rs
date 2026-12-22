@@ -1,4 +1,4 @@
-//! The client side of a Web Share server: what the app reads when it browses
+﻿//! The client side of a Web Share server: what the app reads when it browses
 //! another device's share itself (the session's cookie stays in memory).
 //!
 //! The server is `share-core` (the same one this app runs), so the endpoints
@@ -104,7 +104,7 @@ impl ShareClient {
     }
 
     fn read_text(&self, path: &str) -> Result<String, String> {
-        let mut body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
+        let body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
         let mut text = String::new();
         body.into_reader().read_to_string(&mut text).map_err(|e| e.to_string())?;
         Ok(text)
@@ -172,7 +172,7 @@ impl ShareClient {
     /// Downloads one file into `dest_dir` (under `name`) and returns where it was written.
     pub fn download(&self, root: &str, path: &str, dest_dir: &Path, name: &str) -> Result<PathBuf, String> {
         if self.generic {
-            let mut body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
+            let body = self.request(&format!("/{}", path.trim_start_matches('/')))?;
             std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
             let name = safe_name(name);
             let part = dest_dir.join(format!(".{name}.part"));
@@ -476,3 +476,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache);
     }
 }
+

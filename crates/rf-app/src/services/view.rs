@@ -851,6 +851,17 @@ impl ServicesView {
         cx.notify();
     }
 
+    /// Asks Windows for the network permission of this exe (a UAC prompt): the
+    /// Share page calls it when another device cannot connect.
+    pub(super) fn request_firewall(&mut self, cx: &mut Context<Self>) {
+        let exe = std::env::current_exe().unwrap_or_default();
+        match super::firewall::request(&exe) {
+            Ok(()) => self.notice = Some(t!("Windows asked for permission: allow it in its window.").to_string()),
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
+    }
+
     /// The System service's settings dialog.
     pub(super) fn open_system_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = self.system.prefs();

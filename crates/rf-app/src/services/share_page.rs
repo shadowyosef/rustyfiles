@@ -101,7 +101,11 @@ fn address_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
                                     }),
                                 )
                             })
-                            .children(mount::current().drive.map(|d| div().text_xs().text_color(p.text_secondary).child(d))),
+                            .children(mount::current().drive.map(|d| div().text_xs().text_color(p.text_secondary).child(d)))
+                            .child(
+                                widgets::button("svc-firewall", t!("Allow on the network"), false, p)
+                                    .on_click(cx.listener(|v, _, _, cx| v.request_firewall(cx))),
+                            ),
                     )
                     .children(
                         mount::current()
