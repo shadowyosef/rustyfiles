@@ -9,8 +9,9 @@ use std::thread::JoinHandle;
 
 use crate::auth::{self, PinGuard};
 use crate::history;
+use crate::modules;
 use crate::paths;
-use crate::proto::{self, ClipboardText, Message, Peer};
+use crate::proto::{self, ClipboardText, Message, ModuleState, Peer};
 use crate::session::{self, Shared};
 use crate::settings::Settings;
 
@@ -35,6 +36,10 @@ pub type EventHandler = Arc<dyn Fn(Event) + Send + Sync>;
 /// The app's clipboard sink: it puts the text in the OS clipboard, briefly
 /// when `sensitive`. The core never touches the clipboard itself.
 pub type ClipboardHandler = Arc<dyn Fn(ClipboardText) + Send + Sync>;
+
+/// The app's module-state sink: it hands one module's state to that module
+/// (Monefy applies its own snapshot). The core never reads the payload.
+pub type ModuleSyncHandler = Arc<dyn Fn(ModuleState) + Send + Sync>;
 
 /// The running server; `stop` (or dropping it) shuts the listener down.
 pub struct ServerHandle {
@@ -66,6 +71,17 @@ impl ServerHandle {
     /// The last clipboard texts received from paired devices, newest first.
     pub fn clipboard_history(&self) -> Vec<ClipboardText> {
         history::items(&self.shared.history)
+    }
+
+    /// The last state of each module received from paired devices, newest
+    /// first.
+    pub fn module_states(&self) -> Vec<ModuleState> {
+        modules::items(&self.shared.modules)
+    }
+
+    /// The last state of one module, if any.
+    pub fn module_state(&self, module: &str) -> Option<ModuleState> {
+        modules::get(&self.shared.modules, module)
     }
 
     /// Sends clipboard text to every paired connection; returns how many got
@@ -117,7 +133,8 @@ impl Drop for ServerHandle {
     }
 }
 
-/// The entry point: `Server::start(settings, on_event, on_clipboard)`.
+/// The entry point: `Server::start(settings, on_event, on_clipboard,
+/// on_module_sync)`.
 pub struct Server;
 
 impl Server {
@@ -126,6 +143,7 @@ impl Server {
         settings: Settings,
         on_event: impl Fn(Event) + Send + Sync + 'static,
         on_clipboard: impl Fn(ClipboardText) + Send + Sync + 'static,
+        on_module_sync: impl Fn(ModuleState) + Send + Sync + 'static,
     ) -> Result<ServerHandle, String> {
         let listener = TcpListener::bind(("0.0.0.0", settings.port))
             .map_err(|error| format!("cannot listen on port {}: {error}", settings.port))?;
@@ -149,10 +167,12 @@ impl Server {
             tokens: Mutex::new(HashSet::new()),
             writers: Mutex::new(Vec::new()),
             history: history::shared(),
+            modules: modules::shared(),
             guard: Mutex::new(PinGuard::default()),
             stop: Arc::clone(&stop),
             on_event: Arc::clone(&on_event),
             on_clipboard: Arc::new(on_clipboard),
+            on_module_sync: Arc::new(on_module_sync),
         });
         let accepted = Arc::clone(&shared);
         let thread = std::thread::spawn(move || accept_loop(listener, accepted));

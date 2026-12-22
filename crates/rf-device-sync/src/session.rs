@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use crate::auth::{self, PinGuard};
 use crate::files;
 use crate::history::{self, SharedHistory};
+use crate::modules::{self, SharedModules};
 use crate::paths::SharedRoot;
-use crate::proto::{self, ClipboardText, Message, Peer, Root};
-use crate::server::{ClipboardHandler, Event, EventHandler};
+use crate::proto::{self, ClipboardText, Message, ModuleState, Peer, Root};
+use crate::server::{ClipboardHandler, Event, EventHandler, ModuleSyncHandler};
 
 /// State shared by the listener, the connection threads and the handle.
 pub(crate) struct Shared {
@@ -26,10 +27,12 @@ pub(crate) struct Shared {
     /// One write side per paired connection, for `send_clipboard`.
     pub writers: Mutex<Vec<Arc<Mutex<TcpStream>>>>,
     pub history: SharedHistory,
+    pub modules: SharedModules,
     pub guard: Mutex<PinGuard>,
     pub stop: Arc<AtomicBool>,
     pub on_event: EventHandler,
     pub on_clipboard: ClipboardHandler,
+    pub on_module_sync: ModuleSyncHandler,
 }
 
 /// One connection: greeting, then requests until the peer leaves.
@@ -240,6 +243,21 @@ fn converse(
                     // Echoed as the ack: the sender must know it was accepted,
                     // and the protocol has no separate Done message.
                     reply(out, &Message::Clipboard { text, sensitive })?;
+                }
+            }
+            Message::ModuleSync {
+                module,
+                kind,
+                payload,
+            } => {
+                if !authorized {
+                    deny(out)?;
+                } else {
+                    let state = ModuleState::new(module, kind, payload);
+                    modules::push(&shared.modules, state.clone());
+                    (shared.on_module_sync)(state.clone());
+                    // Echoed as the ack, like a clipboard text.
+                    reply(out, &state.message())?;
                 }
             }
             other => {

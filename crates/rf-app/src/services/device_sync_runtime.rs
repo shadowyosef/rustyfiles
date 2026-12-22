@@ -200,6 +200,7 @@ impl DeviceSyncRuntime {
             settings,
             move |event| on_event(&events, event),
             move |item| on_clipboard(&clips, item),
+            |_| {},
         );
         let mut inner = self.inner();
         inner.starting = false;

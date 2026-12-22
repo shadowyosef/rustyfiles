@@ -95,8 +95,42 @@ impl std::fmt::Debug for ClipboardText {
     }
 }
 
+/// One module's state, as the app receives it: the module that owns it, what
+/// kind of state it is, and the payload. The core never looks inside the
+/// payload - it is the module's own JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModuleState {
+    pub module: String,
+    pub kind: String,
+    pub payload: serde_json::Value,
+}
+
+impl ModuleState {
+    pub fn new(
+        module: impl Into<String>,
+        kind: impl Into<String>,
+        payload: serde_json::Value,
+    ) -> Self {
+        Self {
+            module: module.into(),
+            kind: kind.into(),
+            payload,
+        }
+    }
+
+    /// The wire message carrying this state.
+    pub fn message(&self) -> Message {
+        Message::ModuleSync {
+            module: self.module.clone(),
+            kind: self.kind.clone(),
+            payload: self.payload.clone(),
+        }
+    }
+}
+
 /// Every message of the protocol, in both directions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// A `payload` is arbitrary JSON, so `Eq` cannot be derived (numbers are not).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", content = "d")]
 pub enum Message {
     /// First message on every connection, from each side.
@@ -159,6 +193,13 @@ pub enum Message {
         text: String,
         sensitive: bool,
     },
+    /// A module's state (a Monefy snapshot, say), either direction after
+    /// pairing. The payload is opaque JSON to the core.
+    ModuleSync {
+        module: String,
+        kind: String,
+        payload: serde_json::Value,
+    },
     /// Anything that failed, with a human-readable reason.
     Error {
         message: String,
@@ -185,6 +226,7 @@ impl Message {
             Self::WriteChunk { .. } => "WriteChunk",
             Self::WriteDone { .. } => "WriteDone",
             Self::Clipboard { .. } => "Clipboard",
+            Self::ModuleSync { .. } => "ModuleSync",
             Self::Error { .. } => "Error",
         }
     }
@@ -255,6 +297,11 @@ mod tests {
             Message::Clipboard {
                 text: "x".into(),
                 sensitive: true,
+            },
+            Message::ModuleSync {
+                module: "monefy".into(),
+                kind: "snapshot".into(),
+                payload: serde_json::json!({"balance": 12.5, "currency": "USD"}),
             },
         ];
         let mut wire = Vec::new();

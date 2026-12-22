@@ -18,10 +18,11 @@ pub mod settings;
 mod auth;
 mod files;
 mod history;
+mod modules;
 mod paths;
 mod session;
 
 pub use client::Client;
-pub use proto::{ClipboardText, Entry, Message, Peer, Root};
-pub use server::{Event, Server, ServerHandle};
+pub use proto::{ClipboardText, Entry, Message, ModuleState, Peer, Root};
+pub use server::{Event, ModuleSyncHandler, Server, ServerHandle};
 pub use settings::Settings;

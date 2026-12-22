@@ -4,15 +4,18 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use rf_device_sync::{Client, ClipboardText, Event, Peer, Server, ServerHandle, Settings};
+use rf_device_sync::{
+    Client, ClipboardText, Event, ModuleState, Peer, Server, ServerHandle, Settings,
+};
 
-/// One running server with its shared folder, events and clipboard callbacks.
+/// One running server with its shared folder, events and sink callbacks.
 struct Fixture {
     _dir: tempfile::TempDir,
     root: PathBuf,
     handle: ServerHandle,
     events: Arc<Mutex<Vec<Event>>>,
     clips: Arc<Mutex<Vec<ClipboardText>>>,
+    modules: Arc<Mutex<Vec<ModuleState>>>,
     port: u16,
 }
 
@@ -33,12 +36,15 @@ impl Fixture {
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let clips = Arc::new(Mutex::new(Vec::new()));
+        let modules = Arc::new(Mutex::new(Vec::new()));
         let raised = Arc::clone(&events);
         let received = Arc::clone(&clips);
+        let synced = Arc::clone(&modules);
         let handle = Server::start(
             settings,
             move |event| raised.lock().unwrap().push(event),
             move |clip| received.lock().unwrap().push(clip),
+            move |state| synced.lock().unwrap().push(state),
         )
         .unwrap();
         let port = handle.port();
@@ -48,6 +54,7 @@ impl Fixture {
             handle,
             events,
             clips,
+            modules,
             port,
         }
     }
@@ -68,6 +75,10 @@ impl Fixture {
 
     fn clips(&self) -> Vec<ClipboardText> {
         self.clips.lock().unwrap().clone()
+    }
+
+    fn modules(&self) -> Vec<ModuleState> {
+        self.modules.lock().unwrap().clone()
     }
 }
 
@@ -212,6 +223,55 @@ fn clipboard_arrives_marked_in_both_directions() {
     assert_eq!(history[0].text, "one-time");
     assert_eq!(history[1].text, "from the server");
     assert_eq!(fixture.handle.clipboard_history().len(), 2);
+}
+
+#[test]
+fn module_state_syncs_from_a_paired_peer() {
+    let fixture = Fixture::start(false, false, "999999");
+    let mut client = fixture.paired("999999");
+    let payload = serde_json::json!({"balance": 120.5, "currency": "USD", "accounts": [1, 2]});
+    client
+        .send_module_sync("monefy", "snapshot", payload.clone())
+        .unwrap();
+
+    // The server hands it to the module...
+    let received = fixture.modules();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].module, "monefy");
+    assert_eq!(received[0].kind, "snapshot");
+    assert_eq!(received[0].payload, payload);
+
+    // ...and keeps the last state per module, readable from the handle.
+    assert_eq!(fixture.handle.module_states(), received);
+    assert_eq!(
+        fixture.handle.module_state("monefy").unwrap().payload,
+        payload
+    );
+    assert!(fixture.handle.module_state("other").is_none());
+
+    client
+        .send_module_sync("monefy", "snapshot", serde_json::json!({"balance": 7}))
+        .unwrap();
+    assert_eq!(fixture.handle.module_states().len(), 1);
+    assert_eq!(
+        fixture.handle.module_state("monefy").unwrap().payload,
+        serde_json::json!({"balance": 7})
+    );
+    // Our own echo is the ack, not a push to drain.
+    assert!(client.module_syncs().is_empty());
+}
+
+#[test]
+fn module_state_needs_auth() {
+    let fixture = Fixture::start(false, false, "123321");
+    let mut client = fixture.client();
+    assert!(
+        client
+            .send_module_sync("monefy", "snapshot", serde_json::json!({"balance": 1}))
+            .is_err()
+    );
+    assert!(fixture.modules().is_empty());
+    assert!(fixture.handle.module_states().is_empty());
 }
 
 #[test]

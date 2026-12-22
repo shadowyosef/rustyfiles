@@ -7,7 +7,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 
 use crate::history::{self, SharedHistory};
-use crate::proto::{self, ClipboardText, Entry, Message, Peer, Root};
+use crate::proto::{self, ClipboardText, Entry, Message, ModuleState, Peer, Root};
 
 /// A connection to one Device Sync server.
 pub struct Client {
@@ -17,6 +17,8 @@ pub struct Client {
     token: Option<String>,
     /// Clipboard pushes that arrived while waiting for another reply.
     clipboard: VecDeque<ClipboardText>,
+    /// Module states that arrived while waiting for another reply.
+    modules: VecDeque<ModuleState>,
     history: SharedHistory,
 }
 
@@ -40,6 +42,7 @@ impl Client {
             peer,
             token: None,
             clipboard: VecDeque::new(),
+            modules: VecDeque::new(),
             history: history::shared(),
         })
     }
@@ -197,6 +200,51 @@ impl Client {
         }
     }
 
+    /// Sends one module's state; the server echoes it as the ack after handing
+    /// it to the module and keeping it in its ring.
+    pub fn send_module_sync(
+        &mut self,
+        module: &str,
+        kind: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), String> {
+        self.send(&Message::ModuleSync {
+            module: module.to_string(),
+            kind: kind.to_string(),
+            payload: payload.clone(),
+        })?;
+        loop {
+            match self.recv_raw()? {
+                // The echo of our own state is the ack; other states that
+                // raced with it are real pushes, so keep them and keep waiting.
+                Message::ModuleSync {
+                    module: echoed,
+                    kind: echoed_kind,
+                    payload: echoed_payload,
+                } if echoed == module && echoed_kind == kind && echoed_payload == payload => {
+                    return Ok(());
+                }
+                Message::ModuleSync {
+                    module,
+                    kind,
+                    payload,
+                } => self.modules.push_back(ModuleState { module, kind, payload }),
+                Message::Clipboard { text, sensitive } => {
+                    self.keep(ClipboardText { text, sensitive });
+                }
+                Message::Error { message } => return Err(message),
+                other => {
+                    return Err(format!("unexpected module sync reply: {}", other.kind()));
+                }
+            }
+        }
+    }
+
+    /// Drains the module states received so far, in arrival order.
+    pub fn module_syncs(&mut self) -> Vec<ModuleState> {
+        self.modules.drain(..).collect()
+    }
+
     /// The next clipboard text pushed by the other device: queued first,
     /// then read from the connection (this blocks until one arrives).
     pub fn recv_clipboard(&mut self) -> Result<ClipboardText, String> {
@@ -227,16 +275,21 @@ impl Client {
             .ok_or_else(|| "connection closed".to_string())
     }
 
-    /// Reads the reply to a request, keeping clipboard pushes that arrive in
-    /// between (the other device may push at any moment).
+    /// Reads the reply to a request, keeping clipboard and module pushes that
+    /// arrive in between (the other device may push at any moment).
     fn request(&mut self) -> Result<Message, String> {
         loop {
-            let message = self.recv_raw()?;
-            if let Message::Clipboard { text, sensitive } = message {
-                self.keep(ClipboardText { text, sensitive });
-                continue;
+            match self.recv_raw()? {
+                Message::Clipboard { text, sensitive } => {
+                    self.keep(ClipboardText { text, sensitive });
+                }
+                Message::ModuleSync {
+                    module,
+                    kind,
+                    payload,
+                } => self.modules.push_back(ModuleState { module, kind, payload }),
+                other => return Ok(other),
             }
-            return Ok(message);
         }
     }
 
