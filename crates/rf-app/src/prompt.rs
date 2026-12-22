@@ -359,7 +359,13 @@ fn show_windowed(parts: Parts, restore: Option<FocusHandle>, owner_hwnd: isize, 
     let width = if parts.rich.is_some() { RICH_W } else { PLAIN_W };
     let height = 220.;
     let ob = window.bounds();
-    let origin = point(ob.origin.x + (ob.size.width - px(width)) / 2., ob.origin.y + (ob.size.height - px(height)) / 2.);
+    // Centred on the owner, but never off its monitor's work area.
+    let [wx, wy, ww, wh] = rf_win::look::win::work_area_of(owner_hwnd);
+    let centred = point(ob.origin.x + (ob.size.width - px(width)) / 2., ob.origin.y + (ob.size.height - px(height)) / 2.);
+    let origin = point(
+        px(f32::from(centred.x).clamp(wx, (wx + ww - width).max(wx))),
+        px(f32::from(centred.y).clamp(wy, (wy + wh - height).max(wy))),
+    );
     let dark = Palette::for_window(window).dark;
     let material = cx.global::<crate::settings::Settings>().menu_material;
     let (liquid, backdrop, opaque) = dialog_material(material, crate::settings::materials_available(), crate::settings::glass_available());
@@ -594,6 +600,7 @@ pub fn close(window: &mut Window, cx: &mut App) {
         return;
     };
     cx.set_global(Host(None));
+    log::info!("prompt: closed");
     let here = window.window_handle();
     if let Some(popup) = popup {
         if popup == here {
@@ -816,6 +823,13 @@ impl Render for DialogView {
         }
         // see `anchor`; a window of its own is held by `fit_window`
         let held = !windowed && self.body.is_some();
+        // A dialog window is never bigger than the monitor's work area (`fit_window` caps it), so the
+        // card is held to that room and its content scrolls inside it.
+        let room = windowed.then(|| {
+            let hwnd = crate::look::window::hwnd_of(window);
+            let [_, _, ww, wh] = rf_win::look::win::work_area_of(hwnd);
+            ((px(ww) - px(24.)).max(px(120.)), (px(wh) - px(24.)).max(px(120.)))
+        });
         let top = held.then(|| self.anchor.get()).flatten().map(|a| a.min(f32::from(window.viewport_size().height) - self.card_h.get() - 12.).max(12.));
         let measure = held.then(|| {
             let (anchor, card_h) = (self.anchor.clone(), self.card_h.clone());
@@ -889,6 +903,7 @@ impl Render for DialogView {
                     .w(px(if self.rich.is_some() { RICH_W } else { PLAIN_W }))
                     // in a small window the body scrolls and the buttons stay in sight
                     .when(held, |d| d.max_h(window.viewport_size().height - px(24.)))
+                    .when_some(room, |d, (w, h)| d.max_w(w).max_h(h))
                     .when(!windowed, |d| d.rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg())
                     // a window of its own: its material is its surface (glass or a chosen Mica or Acrylic, each with the
                     // popups' wash over it; Solid as the plain card), and it is as tall as this card (issue 3660)
@@ -910,7 +925,7 @@ impl Render for DialogView {
                     .when(self.rich.is_none(), |d| d.child(
                         v_flex()
                             .id("dlg-content")
-                            .when(held, |d| d.min_h_0().overflow_y_scroll())
+                            .when(held || windowed, |d| d.min_h_0().overflow_y_scroll())
                             .p_6()
                             .gap_3()
                             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
@@ -964,18 +979,38 @@ pub(crate) fn segmented(id: impl Into<SharedString>, options: &[SharedString], s
 const LOCK_AMBER: Hsla = Hsla { h: 38. / 360., s: 0.95, l: 0.52, a: 1. };
 
 /// A dialog in a window of its own: the window is made as tall as the dialog, keeping its middle where it was (or its top, with
-/// `keep_top`), after this paint. Whether the window had the dialog's height already.
+/// `keep_top`), after this paint, and is kept inside the monitor's work area (its top went above the screen when a tall dialog was
+/// centred on a short window, and it looked as if the dialog went away). Whether the window was already right.
 fn fit_window(card: Bounds<Pixels>, keep_top: bool, window: &mut Window, cx: &mut App) -> bool {
     let hwnd = crate::look::window::hwnd_of(window);
     let k = window.scale_factor();
     let want = (f32::from(card.size.height) * k).round() as i32;
+    // Not laid out yet: keep the size the window has (a 1 px window would look like the dialog went away) and measure again.
+    if want <= 0 {
+        window.request_animation_frame();
+        return false;
+    }
     let Some((r, _)) = rf_win::window::rect(hwnd) else { return false };
     let have = r[3] - r[1];
-    if want > 0 && (want - have).abs() > 1 {
-        let top = if keep_top { r[1] } else { r[1] + (have - want) / 2 };
+    // The work area of the monitor the dialog is on, in the same physical pixels as the window rect.
+    let [wx, wy, ww, wh] = rf_win::look::win::work_area_of(hwnd);
+    let (wl, wt, wr, wb) = ((wx * k).round() as i32, (wy * k).round() as i32, ((wx + ww) * k).round() as i32, ((wy + wh) * k).round() as i32);
+    let (work_w, work_h) = ((wr - wl).max(1), (wb - wt).max(1));
+    let width = (r[2] - r[0]).min(work_w).max(1);
+    // Taller than the work area: the window takes the work area and the dialog's content scrolls in it.
+    let want = want.clamp(1, work_h);
+    let (mid_x, mid_y) = (r[0] + (r[2] - r[0]) / 2, r[1] + have / 2);
+    let x = (mid_x - width / 2).clamp(wl, wr - width);
+    let y = if keep_top { r[1] } else { mid_y - want / 2 }.clamp(wt, wb - want);
+    if (want - have).abs() > 1 || x != r[0] || y != r[1] || width != r[2] - r[0] {
+        log::info!(
+            "prompt: dialog window [{x}, {y}, {}, {}] (want {want}, have {have}) in work area [{wl}, {wt}, {wr}, {wb}]",
+            x + width,
+            y + want
+        );
         // from a task, as `toggle_compact` does: GPUI drops a new size that comes while the app is borrowed, as it still is in a
         // deferred call
-        cx.spawn(async move |_| rf_win::window::place_quietly(hwnd, [r[0], top, r[2], top + want])).detach();
+        cx.spawn(async move |_| rf_win::window::place_quietly(hwnd, [x, y, x + width, y + want])).detach();
         return false;
     }
     true
