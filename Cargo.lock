@@ -8115,6 +8115,7 @@ dependencies = [
  "rf-azkar",
  "rf-convert",
  "rf-core",
+ "rf-device-sync",
  "rf-dialog",
  "rf-elevate",
  "rf-i18n",

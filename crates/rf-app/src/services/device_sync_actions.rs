@@ -1,0 +1,300 @@
+//! Device Sync actions: everything the page asks for (start / stop, pairing,
+//! connecting, browsing, downloading, uploading, the clipboard), each blocking
+//! call on the background executor and never on the interface thread. They are
+//! `ServicesView` methods so the page calls them like its own.
+
+use gpui_kit::*;
+
+use crate::prompt::{self, Button, Kind};
+use crate::t;
+
+use super::device_sync_runtime;
+use super::device_sync_page::free_path;
+use super::view::ServicesView;
+
+impl ServicesView {
+    /// Runs `work` on the background executor and `done` back here: every
+    /// Device Sync call may wait on a socket or a disk, so none runs on the
+    /// interface thread.
+    fn run_ds<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { work() }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(value) => done(v, value, cx),
+                    Err(e) => {
+                        // Nothing is loading any more, whatever it was.
+                        v.device_sync_ui.loading = false;
+                        v.error = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn device_sync_toggle(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        if self.device_sync_ui.running {
+            // The switch flips now; the poll corrects it if the stop fails.
+            self.device_sync_ui.running = false;
+            self.run_ds(
+                cx,
+                move || {
+                    runtime.stop_server();
+                    Ok(())
+                },
+                |v, _, _cx| {
+                    v.notice = Some(t!("Server stopped").to_string());
+                    v.device_sync_ui.pin.clear();
+                },
+            );
+        } else {
+            self.device_sync_ui.running = true;
+            self.run_ds(cx, move || runtime.start_server(), |v, _, _cx| {
+                v.notice = Some(t!("Server started").to_string());
+                v.device_sync_ui.pin = v.device_sync.pin();
+                v.device_sync_ui.address = v.device_sync.address();
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn device_sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.device_sync.settings();
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let body = super::device_sync_forms::body(settings, slot.clone());
+        let runtime = self.device_sync.clone();
+        let me = cx.entity().downgrade();
+        let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
+            let Some(form) = slot.borrow().clone() else { return Ok(()) };
+            let settings = form.read(cx).values(cx)?;
+            runtime.save_settings(settings).map_err(|e| e.to_string())?;
+            let _ = me.update(cx, |v, cx| {
+                v.notice = Some(t!("Settings saved").to_string());
+                v.error = None;
+                cx.notify();
+            });
+            Ok(())
+        });
+        prompt::show_form(
+            t!("Device Sync settings"),
+            Some(t!("Changes apply the next time the server starts.").to_string()),
+            body,
+            vec![save, Button::cancel()],
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn device_sync_toggle_allow_clipboard(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        let mut settings = runtime.settings();
+        settings.allow_clipboard = !settings.allow_clipboard;
+        match runtime.save_settings(settings) {
+            Ok(()) => {
+                self.notice = Some(if self.device_sync_ui.running {
+                    t!("Saved: it applies the next time the server starts.").to_string()
+                } else {
+                    t!("Settings saved").to_string()
+                });
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Asks for a device's address, then its PIN (two prompts, one after the other).
+    pub(super) fn device_sync_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Add device"),
+            Some(t!("The address the other device shows, as ip:port.").to_string()),
+            Some((String::new(), "192.168.1.100:45800".to_string())),
+            vec![
+                Button::new(t!("Next"), Kind::Primary, move |text, window, cx| {
+                    let address = text.unwrap_or_default();
+                    // (checked here, so a typo is told before the PIN is asked)
+                    device_sync_runtime::normalize_address(&address)?;
+                    let me = me.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = me.update(cx, |v, cx| v.device_sync_ask_pin(address, window, cx));
+                    });
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    /// The PIN prompt of "Add device", after the address one closed.
+    fn device_sync_ask_pin(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Pair"),
+            Some(format!("{} {address}", t!("The six digits the other device shows for"))),
+            Some((String::new(), "123456".to_string())),
+            vec![
+                Button::new(t!("Pair"), Kind::Primary, move |text, _, cx| {
+                    let pin = text.unwrap_or_default().trim().to_string();
+                    if pin.is_empty() {
+                        return Err(t!("The PIN is needed").to_string());
+                    }
+                    let address = address.clone();
+                    let _ = me.update(cx, |v, cx| v.device_sync_pair(address, pin, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn device_sync_pair(&mut self, address: String, pin: String, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        self.run_ds(
+            cx,
+            move || runtime.pair(&address, &pin),
+            |v, device, _cx| {
+                v.notice = Some(format!("{} {}", t!("Paired with"), device.name));
+                v.error = None;
+            },
+        );
+    }
+
+    pub(super) fn device_sync_connect(&mut self, address: String, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || runtime.connect(&address), |v, _, _cx| v.notice = Some(t!("Connected").to_string()));
+    }
+
+    pub(super) fn device_sync_disconnect(&mut self, address: String, cx: &mut Context<Self>) {
+        self.device_sync.disconnect(&address);
+        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
+            self.device_sync_ui.close();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn device_sync_forget(&mut self, address: String, cx: &mut Context<Self>) {
+        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
+            self.device_sync_ui.close();
+        }
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || runtime.forget(&address), |v, _, _cx| v.notice = Some(t!("Device forgotten").to_string()));
+    }
+
+    /// Opens (or closes) the browser of one device, connecting first if needed.
+    pub(super) fn device_sync_browse(&mut self, address: String, cx: &mut Context<Self>) {
+        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
+            self.device_sync_ui.close();
+            cx.notify();
+            return;
+        }
+        self.device_sync_ui.close();
+        self.device_sync_ui.open = Some(address.clone());
+        self.device_sync_ui.loading = true;
+        let runtime = self.device_sync.clone();
+        self.run_ds(
+            cx,
+            move || {
+                if !runtime.is_connected(&address) {
+                    runtime.connect(&address)?;
+                }
+                runtime.roots(&address)
+            },
+            |v, roots, _cx| {
+                v.device_sync_ui.loading = false;
+                v.device_sync_ui.roots = roots;
+            },
+        );
+    }
+
+    /// One folder in the browser (an empty path is the roots again).
+    pub(super) fn device_sync_go(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(address) = self.device_sync_ui.open.clone() else { return };
+        self.device_sync_ui.path = path.clone();
+        if path.is_empty() {
+            self.device_sync_ui.entries.clear();
+            self.device_sync_ui.loading = false;
+            cx.notify();
+            return;
+        }
+        self.device_sync_ui.loading = true;
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || runtime.list(&address, &path), |v, entries, _cx| {
+            v.device_sync_ui.loading = false;
+            v.device_sync_ui.entries = entries;
+        });
+    }
+
+    /// Downloads one file of the open device into Downloads.
+    pub(super) fn device_sync_download(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(address) = self.device_sync_ui.open.clone() else { return };
+        let path = device_sync_runtime::join_path(&self.device_sync_ui.path, &name);
+        let dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dest = free_path(&dir, &name);
+        let runtime = self.device_sync.clone();
+        self.run_ds(
+            cx,
+            move || runtime.read_to_file(&address, &path, &dest).map(|_| dest.clone()),
+            |v, dest, _cx| v.notice = Some(t!("Downloaded to {path}").replace("{path}", &dest.display().to_string())),
+        );
+    }
+
+    /// Picks a file and uploads it into the open folder.
+    pub(super) fn device_sync_upload(&mut self, cx: &mut Context<Self>) {
+        let Some(address) = self.device_sync_ui.open.clone() else { return };
+        let folder = self.device_sync_ui.path.clone();
+        let runtime = self.device_sync.clone();
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to send"), rf_win::dialogs::Pick::File { filters: &[] }));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(local)) = rx.await else { return };
+            let Some(name) = local.file_name().map(|name| name.to_string_lossy().into_owned()) else { return };
+            let target = device_sync_runtime::join_path(&folder, &name);
+            let result = cx.background_executor().spawn(async move { runtime.write_file(&address, &target, &local) }).await;
+            let _ = this.update(cx, |v, cx| {
+                match result {
+                    Ok(()) => v.notice = Some(t!("Uploaded").to_string()),
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts the clipboard's text on every connected device.
+    pub(super) fn device_sync_send_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+        let Some(text) = text else {
+            self.error = Some(t!("The clipboard has no text").to_string());
+            cx.notify();
+            return;
+        };
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || Ok(runtime.send_clipboard(&text)), |v, n, _cx| v.notice = Some(format!("{} ({n})", t!("Clipboard sent"))));
+    }
+
+    pub(super) fn device_sync_toggle_receive(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.receive_clipboard = !self.device_sync_ui.receive_clipboard;
+        cx.notify();
+    }
+
+    pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.close();
+        cx.notify();
+    }
+}

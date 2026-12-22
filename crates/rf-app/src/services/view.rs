@@ -22,8 +22,8 @@ use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
 use super::{
-    azkar_island, azkar_page, azkar_runtime, forms, header, link_channels, link_page, link_runtime, mount, remote_page, share_page, sync, sync_page,
-    sync_runtime, system_forms, system_page, system_runtime,
+    azkar_island, azkar_page, azkar_runtime, device_sync_page, device_sync_runtime, forms, header, link_channels, link_page, link_runtime, mount,
+    remote_page, share_page, sync, sync_page, sync_runtime, system_forms, system_page, system_runtime,
 };
 
 pub struct ServicesView {
@@ -78,6 +78,9 @@ pub struct ServicesView {
     pub(super) sync_jobs: Vec<rf_sync::Job>,
     pub(super) sync_states: HashMap<String, sync_runtime::RunState>,
     pub(super) sync_log_open: Option<String>,
+    /// Device Sync: its runtime and what the page last read from it.
+    pub(super) device_sync: device_sync_runtime::DeviceSyncRuntime,
+    pub(super) device_sync_ui: device_sync_page::DeviceSyncUi,
     _watch: Task<()>,
 }
 
@@ -139,6 +142,12 @@ impl ServicesView {
                         changed = true;
                     }
                 }
+                // Device Sync's server, pairings and clipboard arrive on their
+                // own threads: this reads them twice a second, and puts a
+                // received text in the clipboard when the page's switch is on.
+                if v.service == "device-sync" && device_sync_page::refresh(v, cx) {
+                    changed = true;
+                }
                 // (with the reminder island running it shows the due ones: this notice would mark them fired first and take them from it)
                 if v.service == "azkar" && !azkar_island::started(cx) {
                     let now = azkar_runtime::now_minutes();
@@ -174,6 +183,9 @@ impl ServicesView {
         let sync = sync_runtime::runtime().clone();
         let sync_jobs = sync.jobs();
         let sync_states = sync.states();
+        // Device Sync keeps its server and connections for the whole app run too.
+        let device_sync = device_sync_runtime::runtime().clone();
+        let device_sync_ui = device_sync_page::DeviceSyncUi::read(&device_sync);
         let mut view = Self {
             service,
             runtime,
@@ -212,6 +224,8 @@ impl ServicesView {
             sync_jobs,
             sync_states,
             sync_log_open: None,
+            device_sync,
+            device_sync_ui,
             _watch: watch,
         };
         view.ensure_qr();
@@ -230,6 +244,7 @@ impl ServicesView {
             "system" => t!("System").to_string(),
             "azkar" => t!("Azkar").to_string(),
             "sync" => t!("Sync").to_string(),
+            "device-sync" => t!("Device Sync").to_string(),
             other => other.to_string(),
         }
     }
@@ -1350,6 +1365,7 @@ impl Render for ServicesView {
             "system" => system_page::render(self, &p, cx),
             "azkar" => azkar_page::render(self, &p, window, cx),
             "sync" => sync_page::render(self, &p, cx),
+            "device-sync" => device_sync_page::render(self, &p, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };

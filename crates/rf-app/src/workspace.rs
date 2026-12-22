@@ -9183,6 +9183,19 @@ impl Workspace {
                 cx,
                 &[],
             ));
+            col = col.child(self.sidebar_item(
+                "sb-device-sync".into(),
+                L::Monitor,
+                p.accent,
+                t!("Device Sync").into(),
+                Location::Service("device-sync".into()),
+                matches!(&cur, Location::Service(id) if id == "device-sync"),
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ));
         }
         // SN-END services
         // the folder tree stands right under the pinned folders, above the drives and the tags (the

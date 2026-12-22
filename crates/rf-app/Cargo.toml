@@ -31,6 +31,7 @@ share-core = { path = "../share-core" }
 rf-sysmon = { path = "../rf-sysmon" }
 rf-azkar = { path = "../rf-azkar" }
 rf-sync = { path = "../rf-sync" }
+rf-device-sync = { path = "../rf-device-sync" }
 notify.workspace = true
 notch-link = { path = "../notch-link" }
 notch-link-proto = { path = "../notch-link-proto" }
