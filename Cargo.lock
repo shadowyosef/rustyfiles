@@ -8380,6 +8380,19 @@ name = "rf-startup"
 version = "1.3.3-beta.1"
 
 [[package]]
+name = "rf-sync"
+version = "1.3.3-beta.1"
+dependencies = [
+ "chrono",
+ "globset",
+ "log",
+ "serde",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "walkdir",
+]
+
+[[package]]
 name = "rf-sysmon"
 version = "1.3.3-beta.1"
 dependencies = [
