@@ -264,7 +264,7 @@ impl Store {
     }
 
     /// Changes an item of the user's (a builtin stays as it came) and gives whether it did.
-    pub fn update_dhikr(&mut self, id: &str, text: String, count: u32) -> bool {
+    pub fn update_dhikr(&mut self, id: &str, text: String, count: u32, kind: Kind) -> bool {
         let text = text.trim().to_string();
         if text.is_empty() {
             return false;
@@ -272,6 +272,7 @@ impl Store {
         let Some(d) = self.dhikrs.iter_mut().find(|d| d.id == id && !d.builtin) else { return false };
         d.text = text;
         d.count = count.max(1);
+        d.kind = kind;
         true
     }
 
@@ -386,12 +387,12 @@ mod tests {
     fn only_the_users_own_items_are_changed() {
         let mut store = Store::default();
         let own = store.add_dhikr("mine".into(), 2, Kind::Tasbih);
-        assert!(store.update_dhikr(&own, "  changed  ".into(), 0));
+        assert!(store.update_dhikr(&own, "  changed  ".into(), 0, Kind::Dhikr));
         let d = store.dhikr(&own).unwrap();
-        assert_eq!((d.text.as_str(), d.count), ("changed", 1), "the text is trimmed and a count is at least one");
-        assert!(!store.update_dhikr(&own, "   ".into(), 5), "an empty text is refused");
+        assert_eq!((d.text.as_str(), d.count, d.kind), ("changed", 1, Kind::Dhikr), "the text is trimmed and a count is at least one");
+        assert!(!store.update_dhikr(&own, "   ".into(), 5, Kind::Dhikr), "an empty text is refused");
         store.dhikrs.push(Dhikr { id: "b".into(), text: "builtin".into(), count: 1, kind: Kind::Dhikr, builtin: true });
-        assert!(!store.update_dhikr("b", "other".into(), 5), "a builtin stays as it came");
+        assert!(!store.update_dhikr("b", "other".into(), 5, Kind::Dhikr), "a builtin stays as it came");
         assert_eq!(store.dhikr("b").unwrap().text, "builtin");
     }
 

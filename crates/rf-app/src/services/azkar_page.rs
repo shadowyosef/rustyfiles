@@ -320,6 +320,7 @@ fn reminders_card(store: &Store, p: &Palette, cx: &mut Context<ServicesView>) ->
         };
         let note = if reminder.enabled { when } else { format!("{} · {when}", t!("Off")) };
         let toggle_id = reminder.id.clone();
+        let edit_id = reminder.id.clone();
         let remove_id = reminder.id.clone();
         let enabled = reminder.enabled;
         rows = rows.child(
@@ -341,6 +342,10 @@ fn reminders_card(store: &Store, p: &Palette, cx: &mut Context<ServicesView>) ->
                 .child(
                     widgets::icon_button(("azkar-reminder-toggle", i), if enabled { L::BellOff } else { L::Bell }, if enabled { t!("Disable") } else { t!("Enable") }, p)
                         .on_click(cx.listener(move |v, _, _, cx| v.toggle_reminder(&toggle_id, cx))),
+                )
+                .child(
+                    widgets::icon_button(("azkar-reminder-edit", i), L::Pencil, t!("Edit"), p)
+                        .on_click(cx.listener(move |v, _, window, cx| v.edit_reminder(edit_id.clone(), window, cx))),
                 )
                 .child(
                     widgets::icon_button(("azkar-reminder-remove", i), L::X, t!("Remove"), p)
@@ -436,20 +441,6 @@ impl ServicesView {
     pub(super) fn remove_reminder(&mut self, id: &str, cx: &mut Context<Self>) {
         self.azkar.update(|store| store.remove_reminder(id));
         self.refresh_azkar();
-        cx.notify();
-    }
-
-    /// Keeps a reminder made by the prompts (its target, minutes and times).
-    pub(super) fn add_reminder_for(&mut self, target: String, minutes: u32, at: Vec<String>, cx: &mut Context<Self>) {
-        self.azkar.update(|store| {
-            let id = store.add_reminder(target);
-            if let Some(r) = store.reminders.iter_mut().find(|r| r.id == id) {
-                r.every_minutes = minutes;
-                r.at = at;
-            }
-        });
-        self.refresh_azkar();
-        self.notice = Some(t!("Reminder added").to_string());
         cx.notify();
     }
 

@@ -1,77 +1,88 @@
 //! The Azkar page's dialogs and file moves: a new dhikr or tasbih, changing or
-//! deleting one of the user's own items, exporting and importing them as JSON,
-//! and the reminder's target / minutes / times dialogs.
+//! deleting one of the user's own items, adding or changing a reminder, and
+//! exporting / importing the items as JSON.
+//!
+//! Every dialog is ONE screen: a form view through `prompt::show_form` (as
+//! `system_forms` does), made inside the dialog's own window - an `InputState`
+//! made in the page's window hangs the dialog - and handed to its Save button
+//! through `Rc<RefCell<Option<Entity<...>>>>`. Save validates and returns
+//! `Err(message)`, so the dialog stays open with the reason under the form.
 //!
 //! The engine holds the data (and its tests); this is only what asks the user
 //! and hands the answer to `azkar_runtime`.
 
-use gpui_kit::*;
-use rf_azkar::{Kind, Store};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use crate::prompt::{self, Button, Kind as PromptKind};
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rf_azkar::{Kind, Reminder};
+
+use crate::prompt::{self, Body, Button, Kind as PromptKind};
 use crate::t;
+use crate::theme::{self, Palette};
 
 use super::view::ServicesView;
+use super::widgets;
 
 impl ServicesView {
-    /// "New dhikr" / "New tasbih": the text first, then its count.
+    /// "New dhikr" / "New tasbih": the text, the count and the kind, on one screen.
     pub(super) fn new_dhikr(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
-        let title = if kind == Kind::Dhikr { t!("New dhikr") } else { t!("New tasbih") };
-        prompt::show(
-            title,
-            Some(t!("Its text.").to_string()),
-            Some((String::new(), t!("Text").to_string())),
-            vec![
-                Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
-                    let text = text.unwrap_or_default().trim().to_string();
-                    if text.is_empty() {
-                        return Err(t!("A text is needed").to_string());
-                    }
-                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
-                    let me = me.clone();
-                    window.defer(cx, move |window, cx| ask_item_count(me, kind, text, None, 1, window, cx));
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
+        self.item_form(None, kind, String::new(), 1, window, cx);
     }
 
-    /// The pencil of one of the user's items: its text, then its count.
+    /// The pencil of one of the user's items: its text, its count and its kind, filled in.
     pub(super) fn edit_dhikr(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.azkar_store.dhikr(&id).cloned() else { return };
         // A builtin comes with the app: it stays as it is.
         if d.builtin {
             return;
         }
-        let me = cx.entity().downgrade();
-        let (text, kind, count) = (d.text, d.kind, d.count);
-        prompt::show(
-            t!("Edit"),
-            Some(t!("Its text.").to_string()),
-            Some((text, t!("Text").to_string())),
-            vec![
-                Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
-                    let text = text.unwrap_or_default().trim().to_string();
-                    if text.is_empty() {
-                        return Err(t!("A text is needed").to_string());
-                    }
-                    // After this dialog is closed (see new_dhikr).
-                    let (me, id) = (me.clone(), id.clone());
-                    window.defer(cx, move |window, cx| ask_item_count(me, kind, text, Some(id), count, window, cx));
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
+        self.item_form(Some(id), d.kind, d.text, d.count, window, cx);
     }
 
-    /// The X of one of the user's items, after a question.
+    fn item_form(&mut self, edit: Option<String>, kind: Kind, text: String, count: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match (&edit, kind) {
+            (Some(_), _) => t!("Edit"),
+            (None, Kind::Dhikr) => t!("New dhikr"),
+            (None, Kind::Tasbih) => t!("New tasbih"),
+        };
+        let slot: Rc<RefCell<Option<Entity<ItemForm>>>> = Rc::new(RefCell::new(None));
+        let body = item_body(kind, text, count, slot.clone());
+        let me = cx.entity().downgrade();
+        let save = Button::new(t!("Save"), PromptKind::Primary, move |_, _, cx| {
+            let Some(form) = slot.borrow().clone() else { return Ok(()) };
+            let (kind, text, count) = form.read(cx).values(cx)?;
+            let edit = edit.clone();
+            let _ = me.update(cx, |v, cx| v.save_item(edit, kind, text, count, cx));
+            Ok(())
+        });
+        prompt::show_form(title, None, body, vec![save, Button::cancel()], window, cx);
+    }
+
+    /// Keeps a new or changed item (the form's answer).
+    fn save_item(&mut self, edit: Option<String>, kind: Kind, text: String, count: u32, cx: &mut Context<Self>) {
+        match edit {
+            Some(id) => {
+                self.azkar.update(|store| {
+                    store.update_dhikr(&id, text, count, kind);
+                });
+                self.notice = Some(t!("Dhikr changed").to_string());
+            }
+            None => {
+                self.azkar.update(|store| {
+                    store.add_dhikr(text, count, kind);
+                });
+                self.notice = Some(t!("Dhikr added").to_string());
+            }
+        }
+        self.refresh_azkar();
+        cx.notify();
+    }
+
+    /// The X of one of the user's items, after a question (one prompt is one screen already).
     pub(super) fn delete_dhikr(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.azkar_store.dhikr(&id).cloned() else { return };
         if d.builtin {
@@ -100,26 +111,6 @@ impl ServicesView {
             window,
             cx,
         );
-    }
-
-    /// Keeps a new or changed item (the second dialog's answer).
-    fn save_item(&mut self, edit: Option<String>, kind: Kind, text: String, count: u32, cx: &mut Context<Self>) {
-        match edit {
-            Some(id) => {
-                self.azkar.update(|store| {
-                    store.update_dhikr(&id, text, count);
-                });
-                self.notice = Some(t!("Dhikr changed").to_string());
-            }
-            None => {
-                self.azkar.update(|store| {
-                    store.add_dhikr(text, count, kind);
-                });
-                self.notice = Some(t!("Dhikr added").to_string());
-            }
-        }
-        self.refresh_azkar();
-        cx.notify();
     }
 
     /// "Export": the user's items (not the builtins, they come with the app) to a JSON file.
@@ -174,74 +165,337 @@ impl ServicesView {
         .detach();
     }
 
-    /// The reminder dialogs: the target's name, then its minutes and its times.
+    /// "Add reminder": the target, the minutes, the times, the timer and the switch, on one screen.
     pub(super) fn add_reminder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reminder_form(None, window, cx);
+    }
+
+    /// The pencil of a reminder: the same form, filled in.
+    pub(super) fn edit_reminder(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.reminder_form(Some(id), window, cx);
+    }
+
+    fn reminder_form(&mut self, edit: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = edit.as_ref().and_then(|id| self.azkar_store.reminders.iter().find(|r| &r.id == id).cloned());
+        let targets: Vec<(String, String)> = self
+            .azkar_store
+            .dhikrs
+            .iter()
+            .map(|d| (d.id.clone(), d.text.clone()))
+            .chain(self.azkar_store.routines.iter().map(|r| (r.id.clone(), r.name.clone())))
+            .collect();
+        let title = if current.is_some() { t!("Edit reminder") } else { t!("Add reminder") };
+        let slot: Rc<RefCell<Option<Entity<ReminderForm>>>> = Rc::new(RefCell::new(None));
+        let body = reminder_body(current, targets, slot.clone());
         let me = cx.entity().downgrade();
-        prompt::show(
-            t!("Add reminder"),
-            Some(t!("The dhikr or routine to remind you of (its name or part of it).").to_string()),
-            Some((String::new(), t!("Name").to_string())),
-            vec![
-                Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
-                    let text = text.unwrap_or_default();
-                    let found = me.update(cx, |v, _| {
-                        let store = &v.azkar_store;
-                        find_target(store, &text).map(|id| {
-                            let name = store.target_name(&id);
-                            (id, name)
-                        })
-                    }).ok().flatten();
-                    let Some((target, name)) = found else {
-                        return Err(t!("No dhikr or routine has that name").to_string());
-                    };
-                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
-                    let me = me.clone();
-                    window.defer(cx, move |window, cx| ask_reminder_minutes(me, target, name, window, cx));
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
+        let save = Button::new(t!("Save"), PromptKind::Primary, move |_, _, cx| {
+            let Some(form) = slot.borrow().clone() else { return Ok(()) };
+            let (target, minutes, at, timer, enabled) = form.read(cx).values(cx)?;
+            let edit = edit.clone();
+            let _ = me.update(cx, |v, cx| v.save_reminder(edit, target, minutes, at, timer, enabled, cx));
+            Ok(())
+        });
+        prompt::show_form(title, None, body, vec![save, Button::cancel()], window, cx);
+    }
+
+    /// Keeps a new or changed reminder (the form's answer).
+    fn save_reminder(&mut self, edit: Option<String>, target: String, minutes: u32, at: Vec<String>, timer: u32, enabled: bool, cx: &mut Context<Self>) {
+        self.azkar.update(|store| match edit {
+            Some(id) => {
+                if let Some(r) = store.reminders.iter_mut().find(|r| r.id == id) {
+                    r.target = target;
+                    r.every_minutes = minutes;
+                    r.at = at;
+                    r.timer_minutes = timer;
+                    r.enabled = enabled;
+                }
+            }
+            None => {
+                let id = store.add_reminder(target);
+                if let Some(r) = store.reminders.iter_mut().find(|r| r.id == id) {
+                    r.every_minutes = minutes;
+                    r.at = at;
+                    r.timer_minutes = timer;
+                    r.enabled = enabled;
+                }
+            }
+        });
+        self.refresh_azkar();
+        self.notice = Some(t!("Reminder saved").to_string());
+        cx.notify();
+    }
+}
+
+// ---------------------------------------------------------------- the item form
+
+/// The one-screen form of a new or changed dhikr / tasbih.
+pub struct ItemForm {
+    text: Entity<InputState>,
+    count: Entity<InputState>,
+    kind: Kind,
+}
+
+impl ItemForm {
+    fn new(kind: Kind, text: &str, count: u32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let value = |window: &mut Window, cx: &mut Context<Self>, initial: &str, placeholder: &'static str| {
+            let initial = initial.to_string();
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx).placeholder(placeholder);
+                s.set_value(initial, window, cx);
+                s
+            })
+        };
+        Self {
+            text: value(window, cx, text, t!("Text")),
+            count: value(window, cx, &count.to_string(), "33"),
+            kind,
+        }
+    }
+
+    /// What the fields hold, or why they cannot be saved.
+    fn values(&self, cx: &App) -> Result<(Kind, String, u32), String> {
+        let text = self.text.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return Err(t!("A text is needed").to_string());
+        }
+        let count: u32 = self.count.read(cx).value().trim().parse().map_err(|_| t!("A number is needed").to_string())?;
+        if count < 1 {
+            return Err(t!("A count of at least one is needed").to_string());
+        }
+        Ok((self.kind, text, count))
+    }
+
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        [&self.text, &self.count].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn enter(&mut self, first: bool, window: &mut Window, cx: &mut App) {
+        let target = if first { &self.text } else { &self.count };
+        let handle = target.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+}
+
+impl Render for ItemForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        let border = |focused: bool| if focused { p.accent } else { p.border };
+        let focused = |i: &Entity<InputState>, cx: &App| i.read(cx).focus_handle(cx).is_focused(window);
+        v_flex()
+            .gap_3()
+            .child(field(t!("Text"), prompt::text_box(&self.text, false, None, border(focused(&self.text, cx)), &p), &p))
+            .child(field(t!("Count"), prompt::text_box(&self.count, false, None, border(focused(&self.count, cx)), &p), &p))
+            .child(field(
+                t!("Kind"),
+                h_flex()
+                    .gap_2()
+                    .child(kind_chip("azkar-kind-dhikr", t!("Dhikr"), self.kind == Kind::Dhikr, &p).on_click(cx.listener(|f, _, _, cx| {
+                        f.kind = Kind::Dhikr;
+                        cx.notify();
+                    })))
+                    .child(kind_chip("azkar-kind-tasbih", t!("Tasbih"), self.kind == Kind::Tasbih, &p).on_click(cx.listener(|f, _, _, cx| {
+                        f.kind = Kind::Tasbih;
+                        cx.notify();
+                    }))),
+                &p,
+            ))
+    }
+}
+
+/// The [`Body`] `prompt::show_form` takes for an item: the form is made inside the
+/// dialog's own window and handed back through `slot`.
+fn item_body(kind: Kind, text: String, count: u32, slot: Rc<RefCell<Option<Entity<ItemForm>>>>) -> prompt::MakeBody {
+    Box::new(move |_submit, window, cx| {
+        let form = cx.new(|cx| ItemForm::new(kind, &text, count, window, cx));
+        *slot.borrow_mut() = Some(form.clone());
+        let keys_form = form.clone();
+        let enter_form = form.clone();
+        let keys: Rc<dyn Fn(&Window, &App) -> bool> = Rc::new(move |window, cx| keys_form.read(cx).has_keys(window, cx));
+        let enter: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |first, window, cx| {
+            let _ = enter_form.update(cx, |f, cx| f.enter(first, window, cx));
+        });
+        Body { view: form.into(), has_keys: keys, enter }
+    })
+}
+
+// ---------------------------------------------------------------- the reminder form
+
+/// The one-screen form of a new or changed reminder: its target picked from the
+/// list, the minutes, the times, the timer and the switch.
+pub struct ReminderForm {
+    targets: Vec<(String, String)>,
+    selected: Option<String>,
+    every: Entity<InputState>,
+    times: Entity<InputState>,
+    timer: Entity<InputState>,
+    enabled: bool,
+}
+
+impl ReminderForm {
+    fn new(current: Option<Reminder>, targets: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let value = |window: &mut Window, cx: &mut Context<Self>, initial: String| {
+            cx.new(|cx| {
+                let mut s = InputState::new(window, cx);
+                s.set_value(initial, window, cx);
+                s
+            })
+        };
+        let (every, times, timer, enabled) = match &current {
+            Some(r) => (r.every_minutes, r.at.join(", "), r.timer_minutes, r.enabled),
+            None => (30, String::new(), 0, true),
+        };
+        Self {
+            selected: current.map(|r| r.target),
+            targets,
+            every: value(window, cx, every.to_string()),
+            times: value(window, cx, times),
+            timer: value(window, cx, timer.to_string()),
+            enabled,
+        }
+    }
+
+    /// What the fields hold, or why they cannot be saved.
+    fn values(&self, cx: &App) -> Result<(String, u32, Vec<String>, u32, bool), String> {
+        let Some(target) = self.selected.clone() else { return Err(t!("A target is needed").to_string()) };
+        let minutes = number(&self.every.read(cx).value())?;
+        let at = parse_times(&self.times.read(cx).value())?;
+        let timer = number(&self.timer.read(cx).value())?;
+        Ok((target, minutes, at, timer, self.enabled))
+    }
+
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        [&self.every, &self.times, &self.timer].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn enter(&mut self, first: bool, window: &mut Window, cx: &mut App) {
+        let target = if first { &self.every } else { &self.timer };
+        let handle = target.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+}
+
+impl Render for ReminderForm {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        let border = |focused: bool| if focused { p.accent } else { p.border };
+        let focused = |i: &Entity<InputState>, cx: &App| i.read(cx).focus_handle(cx).is_focused(window);
+        let boxed = |i: &Entity<InputState>, cx: &App, p: &Palette| prompt::text_box(i, false, None, border(focused(i, cx)), p);
+        v_flex()
+            .gap_3()
+            .child(field(t!("Target"), target_list(&self.targets, self.selected.as_deref(), &p, cx), &p))
+            .child(field(t!("Every (minutes, 0 = only at the times)"), boxed(&self.every, cx, &p), &p))
+            .child(field(t!("Times (for example 08:00, 20:00; empty = none)"), boxed(&self.times, cx, &p), &p))
+            .child(field(t!("Timer (minutes, 0 = none)"), boxed(&self.timer, cx, &p), &p))
+            .child(
+                widgets::switch_row("azkar-reminder-enabled", self.enabled, t!("Enabled").to_string(), &p).on_click(cx.listener(|f, _, _, cx| {
+                    f.enabled = !f.enabled;
+                    cx.notify();
+                })),
+            )
+    }
+}
+
+/// The dhikrs and routines to remind of, one marked; the list scrolls when long.
+fn target_list(targets: &[(String, String)], selected: Option<&str>, p: &Palette, cx: &mut Context<ReminderForm>) -> AnyElement {
+    let mut list = v_flex()
+        .id("azkar-reminder-targets")
+        .max_h(px(180.))
+        .overflow_y_scroll()
+        .rounded(theme::RADIUS_SM)
+        .border_1()
+        .border_color(p.border)
+        .bg(p.content_bg)
+        .p_1()
+        .gap_1();
+    if targets.is_empty() {
+        list = list.child(div().p_2().text_sm().text_color(p.text_secondary).child(t!("Nothing here yet.")));
+    }
+    for (i, (id, name)) in targets.iter().enumerate() {
+        let on = selected == Some(id.as_str());
+        let id = id.clone();
+        list = list.child(
+            h_flex()
+                .id(("azkar-target", i))
+                .h(px(30.))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .flex_shrink_0()
+                .rounded(px(4.))
+                .when(on, |r| r.bg(p.accent.opacity(0.12)))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(mark(on, p))
+                .child(div().flex_1().min_w_0().text_sm().truncate().child(crate::rtl::display_text(name)))
+                .on_click(cx.listener(move |f, _, _, cx| {
+                    f.selected = Some(id.clone());
+                    cx.notify();
+                })),
         );
     }
+    list.into_any_element()
 }
 
-/// The count of a new item (`edit` is the id when it changes one, `count` what it has now).
-fn ask_item_count(me: WeakEntity<ServicesView>, kind: Kind, text: String, edit: Option<String>, count: u32, window: &mut Window, cx: &mut App) {
-    prompt::show(
-        t!("How many times?"),
-        Some(t!("It stops at this count unless the settings allow past it.").to_string()),
-        Some((count.to_string(), "33".to_string())),
-        vec![
-            Button::new(t!("Save"), PromptKind::Primary, move |count, _, cx| {
-                let count: u32 = count.unwrap_or_default().trim().parse().map_err(|_| t!("A number is needed").to_string())?;
-                if count == 0 {
-                    return Err(t!("A count of at least one is needed").to_string());
-                }
-                let _ = me.update(cx, |v, cx| v.save_item(edit.clone(), kind, text.clone(), count, cx));
-                Ok(())
-            }),
-            Button::cancel(),
-        ],
-        window,
-        cx,
-    );
+/// The [`Body`] `prompt::show_form` takes for a reminder (see [`item_body`]).
+fn reminder_body(current: Option<Reminder>, targets: Vec<(String, String)>, slot: Rc<RefCell<Option<Entity<ReminderForm>>>>) -> prompt::MakeBody {
+    Box::new(move |_submit, window, cx| {
+        let form = cx.new(|cx| ReminderForm::new(current.clone(), targets.clone(), window, cx));
+        *slot.borrow_mut() = Some(form.clone());
+        let keys_form = form.clone();
+        let enter_form = form.clone();
+        let keys: Rc<dyn Fn(&Window, &App) -> bool> = Rc::new(move |window, cx| keys_form.read(cx).has_keys(window, cx));
+        let enter: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |first, window, cx| {
+            let _ = enter_form.update(cx, |f, cx| f.enter(first, window, cx));
+        });
+        Body { view: form.into(), has_keys: keys, enter }
+    })
 }
 
-/// The id of the first dhikr or routine whose name holds `text`.
-fn find_target(store: &Store, text: &str) -> Option<String> {
-    let q = text.trim().to_lowercase();
-    if q.is_empty() {
-        return None;
+// ---------------------------------------------------------------- small pieces
+
+fn field(label: impl Into<SharedString>, control: impl IntoElement, p: &Palette) -> impl IntoElement {
+    v_flex().gap_1().child(div().text_xs().text_color(p.text_secondary).child(label.into())).child(control)
+}
+
+/// A chip with a mark and its name, for the kind row.
+fn kind_chip(id: &'static str, label: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(30.))
+        .px_3()
+        .gap_2()
+        .items_center()
+        .rounded(theme::RADIUS_SM)
+        .cursor_pointer()
+        .border_1()
+        .border_color(if on { p.accent } else { p.border })
+        .when(on, |d| d.bg(p.accent.opacity(0.12)))
+        .hover(|s| s.bg(p.hover))
+        .child(mark(on, p))
+        .child(div().text_sm().child(label))
+}
+
+/// The check mark of a selected row.
+fn mark(on: bool, p: &Palette) -> Div {
+    let d = div().size(px(16.)).flex_shrink_0().rounded(px(4.)).border_1().border_color(if on { p.accent } else { p.border });
+    if on {
+        d.bg(p.accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+    } else {
+        d
     }
-    store
-        .dhikrs
-        .iter()
-        .map(|d| (&d.id, &d.text))
-        .chain(store.routines.iter().map(|r| (&r.id, &r.name)))
-        .find(|(_, name)| name.to_lowercase().contains(&q))
-        .map(|(id, _)| id.clone())
+}
+
+/// A number box: empty is `0` (the minutes of a reminder are optional).
+fn number(text: &str) -> Result<u32, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    text.parse().map_err(|_| t!("A number is needed").to_string())
 }
 
 /// "08:00, 20:00" as the reminder's times ("HH:MM"), or why not.
@@ -257,57 +511,9 @@ fn parse_times(text: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// The minutes and the times of a new reminder (the second and third dialogs).
-fn ask_reminder_minutes(me: WeakEntity<ServicesView>, target: String, name: String, window: &mut Window, cx: &mut App) {
-    let me2 = me.clone();
-    prompt::show(
-        format!("{}: {name}", t!("Reminder")),
-        Some(t!("Every how many minutes? (0 = only at the times)").to_string()),
-        Some(("30".to_string(), "30".to_string())),
-        vec![
-            Button::new(t!("Next"), PromptKind::Primary, move |text, window, cx| {
-                let minutes: u32 = text
-                    .unwrap_or_default()
-                    .trim()
-                    .parse()
-                    .map_err(|_| t!("A number of minutes is needed").to_string())?;
-                // After this dialog is closed (see add_reminder).
-                let me = me2.clone();
-                let (target, name) = (target.clone(), name.clone());
-                window.defer(cx, move |window, cx| ask_reminder_times(me, target, name, minutes, window, cx));
-                Ok(())
-            }),
-            Button::cancel(),
-        ],
-        window,
-        cx,
-    );
-}
-
-fn ask_reminder_times(me: WeakEntity<ServicesView>, target: String, name: String, minutes: u32, window: &mut Window, cx: &mut App) {
-    prompt::show(
-        format!("{}: {name}", t!("Reminder")),
-        Some(t!("Times (for example 08:00, 20:00; empty = none)").to_string()),
-        Some((String::new(), "08:00, 20:00".to_string())),
-        vec![
-            Button::new(t!("Save"), PromptKind::Primary, move |text, _, cx| {
-                let at = parse_times(&text.unwrap_or_default())?;
-                let target = target.clone();
-                let _ = me.update(cx, |v, cx| v.add_reminder_for(target, minutes, at, cx));
-                Ok(())
-            }),
-            Button::cancel(),
-        ],
-        window,
-        cx,
-    );
-}
-
 #[cfg(test)]
 mod tests {
-    use rf_azkar::{Kind, Store};
-
-    use super::{find_target, parse_times};
+    use super::{number, parse_times};
 
     #[test]
     fn times_are_read_and_written_strictly() {
@@ -319,10 +525,9 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_found_by_part_of_its_name() {
-        let mut store = Store::default();
-        let id = store.add_dhikr("Subhan Allah".into(), 33, Kind::Tasbih);
-        assert_eq!(find_target(&store, "subhan"), Some(id));
-        assert_eq!(find_target(&store, "   "), None);
+    fn an_empty_number_box_is_zero_and_words_are_refused() {
+        assert_eq!(number(""), Ok(0));
+        assert_eq!(number(" 30 "), Ok(30));
+        assert!(number("thirty").is_err());
     }
 }
