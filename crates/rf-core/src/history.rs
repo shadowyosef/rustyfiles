@@ -141,7 +141,6 @@ impl Location {
             Location::DiskUsage(p) => crate::tr::tr("Disk kullanımı — {name}").replace("{name}", &display_name(p)),
             Location::Downloads => "HyperDownload".into(),
             Location::Service(id) if id == "web-share" => "Web Share".into(),
-            Location::Service(id) if id == "link" => "Link".into(),
             Location::Service(id) if id == "system" => "System".into(),
             Location::Service(id) if id == "azkar" => "Azkar".into(),
             Location::Service(id) if id == "sync" => "Sync".into(),

@@ -33,8 +33,6 @@ rf-azkar = { path = "../rf-azkar" }
 rf-sync = { path = "../rf-sync" }
 rf-device-sync = { path = "../rf-device-sync" }
 notify.workspace = true
-notch-link = { path = "../notch-link" }
-notch-link-proto = { path = "../notch-link-proto" }
 qrcode = "0.14"
 percent-encoding = "2"
 base64 = "0.22"

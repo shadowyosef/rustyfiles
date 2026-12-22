@@ -22,8 +22,8 @@ use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
 use super::{
-    azkar_island, azkar_page, azkar_runtime, device_sync_page, device_sync_runtime, forms, header, link_channels, link_page, link_runtime, mount,
-    remote_page, share_page, sync, sync_page, sync_runtime, system_forms, system_page, system_runtime,
+    azkar_island, azkar_page, azkar_runtime, device_sync_page, device_sync_runtime, forms, header, mount, remote_page, share_page, sync, sync_page,
+    sync_runtime, system_forms, system_page, system_runtime,
 };
 
 pub struct ServicesView {
@@ -38,21 +38,7 @@ pub struct ServicesView {
     /// The URL the QR code stands for, and the code itself.
     pub(super) qr_for: String,
     pub(super) qr: Option<Arc<RenderImage>>,
-    /// Shadow Link's runtime, its QR, and what the page last showed of it.
-    pub(super) link: link_runtime::LinkRuntime,
-    pub(super) link_qr_for: String,
-    pub(super) link_qr: Option<Arc<RenderImage>>,
-    seen_pending: Option<link_runtime::Pending>,
-    seen_trusted: usize,
-    seen_peers: usize,
-    seen_nearby: usize,
     seen_approvals: usize,
-    /// The last screen or camera frame a device sent.
-    pub(super) last_frame: Option<Arc<RenderImage>>,
-    /// Put a text that arrives over Link into the clipboard (off by default).
-    pub(super) share_clipboard: bool,
-    /// Whether a connected device may move the pointer and type (off by default).
-    pub(super) allow_input: bool,
     /// The device being browsed from inside the app, and the sign-ins of this run.
     pub(super) remote: Option<RemoteShare>,
     share_sessions: HashMap<String, String>,
@@ -90,40 +76,13 @@ impl ServicesView {
         let prefs = runtime.prefs();
         let devices = runtime.devices();
         let scanned = runtime.scanned();
-        let link = link_runtime::runtime().clone();
-        let seen_pending = link.pending();
-        let seen_trusted = link.trusted().len();
-        let seen_peers = link.peers().len();
-        let seen_nearby = link.nearby().len();
         let seen_approvals = runtime.pending_devices().len();
-        let allow_input = link.input_allowed();
         // A pairing request comes from the listener thread (not from a click), so the page
         // looks again a few times a second while it exists, and draws only when something changed.
         let watch = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let Ok(()) = this.update(cx, |v, cx| {
                 let mut changed = false;
-                for item in v.link.take_inbox() {
-                    match item {
-                        link_channels::Incoming::Clipboard(text) => {
-                            if v.share_clipboard {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            }
-                        }
-                        link_channels::Incoming::Notice(text) => {
-                            v.notice = Some(text);
-                            changed = true;
-                        }
-                        link_channels::Incoming::FileSaved(path) => {
-                            v.notice = Some(format!("{} {path}", t!("Saved:")));
-                            changed = true;
-                        }
-                    }
-                }
-                let pending = v.link.pending();
-                let trusted = v.link.trusted().len();
-                let peers = v.link.peers().len();
-                let nearby = v.link.nearby().len();
                 let approvals = v.runtime.pending_devices().len();
                 if v.service == "system" {
                     let snap = v.system.sample();
@@ -157,17 +116,8 @@ impl ServicesView {
                         changed = true;
                     }
                 }
-                if let Some(frame) = v.link.take_frame() {
-                    v.last_frame = Some(frame);
-                    changed = true;
-                }
-                if pending != v.seen_pending || trusted != v.seen_trusted || peers != v.seen_peers || nearby != v.seen_nearby || approvals != v.seen_approvals {
-                    v.seen_pending = pending;
-                    v.seen_trusted = trusted;
-                    v.seen_peers = peers;
-                    v.seen_nearby = nearby;
+                if approvals != v.seen_approvals {
                     v.seen_approvals = approvals;
-                    v.ensure_link_qr();
                     changed = true;
                 }
                 if changed {
@@ -197,17 +147,7 @@ impl ServicesView {
             stopping: false,
             qr_for: String::new(),
             qr: None,
-            link,
-            link_qr_for: String::new(),
-            link_qr: None,
-            seen_pending,
-            seen_trusted,
-            seen_peers,
-            seen_nearby,
             seen_approvals,
-            last_frame: None,
-            share_clipboard: false,
-            allow_input,
             remote: None,
             share_sessions: HashMap::new(),
             sync_setups: sync::load_setups(),
@@ -229,7 +169,6 @@ impl ServicesView {
             _watch: watch,
         };
         view.ensure_qr();
-        view.ensure_link_qr();
         if !scanned {
             view.scan(cx);
         }
@@ -240,7 +179,6 @@ impl ServicesView {
     pub fn display_name(id: &str) -> String {
         match id {
             "web-share" => t!("Web Share").to_string(),
-            "link" => t!("Link").to_string(),
             "system" => t!("System").to_string(),
             "azkar" => t!("Azkar").to_string(),
             "sync" => t!("Sync").to_string(),
@@ -502,253 +440,6 @@ impl ServicesView {
     pub(super) fn revoke_device(&mut self, id: String, cx: &mut Context<Self>) {
         self.runtime.revoke_device(&id);
         cx.notify();
-    }
-
-    /// The QR code of Link's pairing text (made again when the code changes).
-    pub(super) fn ensure_link_qr(&mut self) {
-        if !self.link.is_running() {
-            self.link_qr = None;
-            self.link_qr_for.clear();
-            return;
-        }
-        let payload = self.link.payload();
-        if payload != self.link_qr_for {
-            self.link_qr = super::qr::image(&payload);
-            self.link_qr_for = payload;
-        }
-    }
-
-    /// Starts or stops Shadow Link's listener.
-    pub(super) fn toggle_link(&mut self, cx: &mut Context<Self>) {
-        if self.link.is_running() {
-            self.link.stop();
-        } else if let Err(e) = self.link.start() {
-            self.error = Some(e);
-        }
-        self.ensure_link_qr();
-        cx.notify();
-    }
-
-    pub(super) fn new_link_code(&mut self, cx: &mut Context<Self>) {
-        self.link.new_code();
-        self.ensure_link_qr();
-        cx.notify();
-    }
-
-    pub(super) fn approve_link(&mut self, approved: bool, cx: &mut Context<Self>) {
-        self.link.decide(approved);
-        cx.notify();
-    }
-
-    pub(super) fn remove_trusted(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.link.remove(key);
-        self.seen_trusted = self.link.trusted().len();
-        cx.notify();
-    }
-
-    /// Puts the clipboard's text on the Link channel of every connected device.
-    pub(super) fn send_clipboard(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|item| item.text().map(|t| t.to_string()));
-        match text {
-            Some(text) => {
-                let n = self.link.send_clipboard(&text);
-                self.notice = Some(format!("{} ({n})", t!("Clipboard sent")));
-            }
-            None => self.error = Some(t!("The clipboard has no text").to_string()),
-        }
-        cx.notify();
-    }
-
-    /// Picks a file and sends it over Link (off the UI thread).
-    pub(super) fn send_file(&mut self, cx: &mut Context<Self>) {
-        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
-        rf_win::sta::run(move |owner| {
-            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to send"), rf_win::dialogs::Pick::File { filters: &[] }));
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Some(file)) = rx.await else { return };
-            let Ok(link) = this.update(cx, |v, _| v.link.clone()) else { return };
-            let result = cx.background_executor().spawn(async move { link.send_file(&file) }).await;
-            let _ = this.update(cx, |v, cx| {
-                match result {
-                    Ok(n) => v.notice = Some(format!("{} ({n})", t!("File sent"))),
-                    Err(e) => v.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Closes one connected device.
-    pub(super) fn disconnect_link(&mut self, name: String, cx: &mut Context<Self>) {
-        self.link.disconnect(&name);
-        self.seen_peers = self.link.peers().len();
-        cx.notify();
-    }
-
-    /// Turns putting received clipboard texts into the clipboard on or off.
-    pub(super) fn toggle_share_clipboard(&mut self, cx: &mut Context<Self>) {
-        self.share_clipboard = !self.share_clipboard;
-        cx.notify();
-    }
-
-    /// Lets the connected devices control the pointer and keyboard, or stops them.
-    pub(super) fn toggle_input(&mut self, cx: &mut Context<Self>) {
-        self.allow_input = !self.allow_input;
-        self.link.set_input_allowed(self.allow_input);
-        cx.notify();
-    }
-
-    /// A media key ("prev", "playpause", "next") on every connected device.
-    pub(super) fn send_media(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        let n = self.link.send_media(action);
-        self.notice = Some(format!("{} ({n})", t!("Media key sent")));
-        cx.notify();
-    }
-
-    /// Asks for a number and dials it on the connected devices.
-    pub(super) fn ask_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
-        prompt::show(
-            t!("Call"),
-            Some(t!("The number to dial on the phone.").to_string()),
-            Some((String::new(), "+962 7 0000 0000".to_string())),
-            vec![
-                Button::new(t!("Call"), Kind::Primary, move |text, _, cx| {
-                    let number = text.unwrap_or_default().trim().to_string();
-                    if number.is_empty() {
-                        return Err(t!("A number is needed").to_string());
-                    }
-                    let _ = me.update(cx, |v, cx| {
-                        let n = v.link.send_call(&number, notch_link_proto::CallKind::Dial);
-                        v.notice = Some(format!("{} ({n})", t!("Call sent")));
-                        cx.notify();
-                    });
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
-    }
-
-    /// Asks for a number and a text, then sends the message from the devices.
-    pub(super) fn ask_sms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
-        prompt::show(
-            t!("Send SMS"),
-            Some(t!("The number the message goes to.").to_string()),
-            Some((String::new(), "+962 7 0000 0000".to_string())),
-            vec![
-                Button::new(t!("Next"), Kind::Primary, move |text, window, cx| {
-                    let number = text.unwrap_or_default().trim().to_string();
-                    if number.is_empty() {
-                        return Err(t!("A number is needed").to_string());
-                    }
-                    let me = me.clone();
-                    let to = number.clone();
-                    // After this dialog is closed: a prompt opened inside its button would be the one its press closes.
-                    window.defer(cx, move |window, cx| {
-                        prompt::show(
-                            format!("{}: {number}", t!("The message")),
-                            None,
-                            Some((String::new(), String::new())),
-                            vec![
-                                Button::new(t!("Send"), Kind::Primary, move |text, _, cx| {
-                                    let text = text.unwrap_or_default();
-                                    let _ = me.update(cx, |v, cx| {
-                                        let n = v.link.send_sms(&to, &text);
-                                        v.notice = Some(format!("{} ({n})", t!("Message sent")));
-                                        cx.notify();
-                                    });
-                                    Ok(())
-                                }),
-                                Button::cancel(),
-                            ],
-                            window,
-                            cx,
-                        );
-                    });
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
-    }
-
-    /// Puts the last screen or camera frame away.
-    pub(super) fn clear_frame(&mut self, cx: &mut Context<Self>) {
-        self.last_frame = None;
-        cx.notify();
-    }
-
-    /// Asks for the code a nearby device shows, then pairs with it.
-    pub(super) fn pair_nearby(&mut self, host: String, port: u16, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.entity().downgrade();
-        prompt::show(
-            format!("{}: {name}", t!("Pair")),
-            Some(t!("Enter the six digits shown on the other device.").to_string()),
-            Some((String::new(), "123456".to_string())),
-            vec![
-                Button::new(t!("Pair"), Kind::Primary, move |text, _, cx| {
-                    let code = text.unwrap_or_default().trim().to_string();
-                    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(t!("The code is six digits").to_string());
-                    }
-                    let (host, code) = (host.clone(), code.clone());
-                    let _ = me.update(cx, |v, cx| v.pair_nearby_run(host, port, code, cx));
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
-    }
-
-    fn pair_nearby_run(&mut self, host: String, port: u16, code: String, cx: &mut Context<Self>) {
-        let link = self.link.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { link.pair_with(&host, port, &code) }).await;
-            let _ = this.update(cx, |v, cx| {
-                match result {
-                    Ok(()) => v.notice = Some(t!("Paired").to_string()),
-                    Err(e) => v.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// The relay address (for pairing when the two devices are not on one network).
-    pub(super) fn ask_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("services: opening the Link relay settings");
-        let me = cx.entity().downgrade();
-        let current = self.link.relay();
-        prompt::show(
-            t!("Relay"),
-            Some(t!("The relay's address (host:port). Leave empty for the local network only.").to_string()),
-            Some((current, "relay.example.com:45790".to_string())),
-            vec![
-                Button::new(t!("Save"), Kind::Primary, move |text, _, cx| {
-                    let address = text.unwrap_or_default().trim().to_string();
-                    let _ = me.update(cx, |v, cx| {
-                        v.link.set_relay(address);
-                        v.notice = Some(t!("Relay saved").to_string());
-                        cx.notify();
-                    });
-                    Ok(())
-                }),
-                Button::cancel(),
-            ],
-            window,
-            cx,
-        );
     }
 
     /// The options of a new sync (from the remote page), then the local folder.
@@ -1358,10 +1049,6 @@ impl Render for ServicesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         match self.service.as_str() {
-            "link" => {
-                self.ensure_link_qr();
-                link_page::render(self, &p, cx)
-            }
             "system" => system_page::render(self, &p, cx),
             "azkar" => azkar_page::render(self, &p, window, cx),
             "sync" => sync_page::render(self, &p, cx),
