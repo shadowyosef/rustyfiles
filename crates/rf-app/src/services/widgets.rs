@@ -60,6 +60,15 @@ pub fn status(running: bool, p: &Palette) -> impl IntoElement {
         .child(div().text_xs().text_color(p.text_secondary).child(if running { t!("Running") } else { t!("Stopped") }))
 }
 
+/// A device is connected: the green dot and its name ("Connected · Galaxy A52").
+pub fn connected_status(name: &str, p: &Palette) -> impl IntoElement {
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(div().size(px(8.)).rounded_full().bg(running_green()))
+        .child(div().text_xs().text_color(p.text_secondary).child(format!("{} · {name}", t!("Connected"))))
+}
+
 /// A row of a list: an icon, a name, a quieter note, and what the row ends with.
 pub fn list_row(id: impl Into<ElementId>, icon: L, name: impl Into<SharedString>, note: Option<String>, end: Option<AnyElement>, p: &Palette) -> Stateful<Div> {
     let name: SharedString = name.into();

@@ -6,6 +6,7 @@
 //! does the blocking calls. The 500 ms poll in `view` calls [`refresh`], so a
 //! pairing or a clipboard that arrives from another thread shows by itself.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as L;
@@ -20,7 +21,7 @@ use crate::theme::{self, Palette};
 use super::device_sync_info;
 use super::device_sync_lan::PairingCode;
 use super::device_sync_nearby;
-use super::device_sync_runtime::{self, DeviceSyncRuntime, PairedDevice};
+use super::device_sync_runtime::{self, ConnectedDevice, DeviceSyncRuntime, PairedDevice};
 use super::view::ServicesView;
 use super::widgets;
 
@@ -33,6 +34,8 @@ pub struct DeviceSyncUi {
     pub pin: String,
     pub peers: Vec<PairedDevice>,
     pub connected: Vec<String>,
+    /// The connected devices named, for the header's pill.
+    pub connected_devices: Vec<ConnectedDevice>,
     /// The devices discovery hears and the ones trust remembers.
     pub nearby: Vec<PeerInfo>,
     pub trusted: Vec<TrustedPeer>,
@@ -43,6 +46,9 @@ pub struct DeviceSyncUi {
     pub pairing_dialog: Option<String>,
     /// The device open in the browser (by address).
     pub open: Option<String>,
+    /// The browser is on the peer's root list. The path stays then, so
+    /// entering the same root again resumes where the user was.
+    pub at_roots: bool,
     pub roots: Vec<Root>,
     /// The virtual path being browsed (`label/relative`, empty at the roots).
     pub path: String,
@@ -65,6 +71,7 @@ impl DeviceSyncUi {
             pin: runtime.pin(),
             peers: runtime.peers(),
             connected: runtime.connected(),
+            connected_devices: runtime.connected_devices(),
             nearby: runtime.nearby(),
             trusted: runtime.trusted(),
             auto_connected: runtime.auto_connected(),
@@ -76,6 +83,7 @@ impl DeviceSyncUi {
     /// Closes the browser of a device.
     pub(super) fn close(&mut self) {
         self.open = None;
+        self.at_roots = false;
         self.roots.clear();
         self.entries.clear();
         self.path.clear();
@@ -93,6 +101,7 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
     let pin = runtime.pin();
     let peers = runtime.peers();
     let connected = runtime.connected();
+    let connected_devices = runtime.connected_devices();
     let nearby = runtime.nearby();
     let trusted = runtime.trusted();
     let auto_connected = runtime.auto_connected();
@@ -142,6 +151,7 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
         changed |= set(&mut ui.pin, pin);
         changed |= set(&mut ui.peers, peers);
         changed |= set(&mut ui.connected, connected);
+        changed |= set(&mut ui.connected_devices, connected_devices);
         changed |= set(&mut ui.history, history);
         changed |= set(&mut ui.nearby, nearby);
         changed |= set(&mut ui.trusted, trusted);
@@ -252,6 +262,7 @@ fn open_pairing_dialog(view: &mut ServicesView, window: &mut Window, cx: &mut Co
 
 fn header(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
     let running = view.device_sync_ui.running;
+    let connected = view.device_sync_ui.connected_devices.first().map(|device| device.name.clone());
     h_flex()
         .gap_3()
         .items_center()
@@ -273,7 +284,11 @@ fn header(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
                 .child(div().text_xs().text_color(p.text_secondary).truncate().child(t!("Files and the clipboard between your devices"))),
         )
         .child(div().flex_1())
-        .child(widgets::status(running, p))
+        // A connected device is what the page is for: name it, not just "Running".
+        .child(match connected {
+            Some(name) => widgets::connected_status(&name, p).into_any_element(),
+            None => widgets::status(running, p).into_any_element(),
+        })
         .child(
             widgets::button("ds-toggle", if running { t!("Stop Server") } else { t!("Start Server") }, !running, p)
                 .on_click(cx.listener(|v, _, _, cx| v.device_sync_toggle(cx))),
@@ -289,7 +304,8 @@ fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
     let running = view.device_sync_ui.running;
     let allow_write = settings.allow_write;
     let allow_clipboard = settings.allow_clipboard;
-    let folders = settings.roots.len();
+    // What the server would share: the file's list, or the home folder.
+    let folders = view.device_sync.shared_roots().len();
     let copy = address.clone();
     let body = v_flex()
         .gap_2()
@@ -312,6 +328,7 @@ fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
                 .child(format!("{}: {folders}", t!("Shared folders")))
                 .when(running && !pin.is_empty(), |row| row.child(format!("{}: {pin}", t!("PIN")))),
         )
+        .child(shared_folders(view, p, cx))
         .child(
             widgets::switch_row("ds-allow-write", allow_write, t!("Let paired devices write into the shared folders").to_string(), p)
                 .on_click(cx.listener(|v, _, _, cx| v.device_sync_toggle_allow_write(cx))),
@@ -323,6 +340,79 @@ fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
         .when(running, |col| col.child(div().text_xs().text_color(p.text_tertiary).child(t!("A changed setting applies the next time the server starts."))))
         .into_any_element();
     card(L::Monitor, t!("This device").to_string(), None, body, p)
+}
+
+/// The shared folders, each with its state and an X, and the Add folder
+/// button (the native picker): the server reads the list at its start.
+fn shared_folders(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let roots = view.device_sync.shared_roots();
+    let server_roots = view.device_sync.server_roots();
+    let running = view.device_sync_ui.running;
+    let mut rows = v_flex().gap_1();
+    if roots.is_empty() {
+        rows = rows.child(widgets::empty_state(t!("No folder shared yet: paired devices see nothing."), p));
+    }
+    for (i, path) in roots.iter().enumerate() {
+        let (state, color) = root_state(path, running, &server_roots, p);
+        let removed = path.clone();
+        rows = rows.child(
+            h_flex()
+                .id(("ds-root", i))
+                .min_h(px(36.))
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_1()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.hover)
+                .child(Icon::new(L::Folder).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_xs().truncate().child(path.display().to_string()))
+                        .child(div().text_xs().text_color(color).truncate().child(state)),
+                )
+                .child(
+                    widgets::icon_button(("ds-root-x", i), L::X, "Remove", p)
+                        .on_click(cx.listener(move |v, _, _, cx| v.device_sync_remove_root(removed.clone(), cx))),
+                ),
+        );
+    }
+    rows = rows.child(
+        h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .child(widgets::button("ds-root-add", t!("Add folder"), false, p).on_click(cx.listener(|v, _, _, cx| v.device_sync_add_root(cx))))
+            .when(running, |row| {
+                row.child(div().text_xs().text_color(p.text_tertiary).child(t!("A changed folder list applies the next time the server starts.")))
+            }),
+    );
+    v_flex()
+        .gap_2()
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t!("Shared folders")))
+        .child(rows)
+        .into_any_element()
+}
+
+/// What a shared folder's row says: whether the folder is there and whether
+/// the running server already shares it.
+fn root_state(path: &Path, running: bool, server_roots: &[PathBuf], p: &Palette) -> (String, Hsla) {
+    if !path.exists() {
+        return (t!("Folder not found").to_string(), p.danger);
+    }
+    if !path.is_dir() {
+        return (t!("Not a folder").to_string(), p.danger);
+    }
+    if !running {
+        return (t!("Shared when the server starts").to_string(), p.text_secondary);
+    }
+    if server_roots.iter().any(|root| device_sync_runtime::same_folder(root, path)) {
+        (t!("Shared now").to_string(), widgets::running_green())
+    } else {
+        (t!("Restart the server to share it").to_string(), p.text_secondary)
+    }
 }
 
 fn devices(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
@@ -366,6 +456,8 @@ fn open_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
     let Some(address) = view.device_sync_ui.open.clone() else { return div().into_any_element() };
     let name = view.device_sync_ui.peers.iter().find(|device| device.address == address).map(|device| device.name.clone()).unwrap_or(address.clone());
     let path = view.device_sync_ui.path.clone();
+    // Opening a device always lands on its roots; going back to them keeps the path.
+    let at_roots = view.device_sync_ui.at_roots || path.is_empty();
     let roots = view.device_sync_ui.roots.clone();
     let entries = view.device_sync_ui.entries.clone();
     let loading = view.device_sync_ui.loading;
@@ -381,15 +473,15 @@ fn open_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
     let mut rows = v_flex().gap_1();
     if loading {
         rows = rows.child(div().px_3().py_2().text_xs().text_color(p.text_secondary).child(t!("Loading...")));
-    } else if path.is_empty() {
+    } else if at_roots {
         if roots.is_empty() {
             rows = rows.child(widgets::empty_state(t!("This device shares no folder."), p));
         }
         for (i, root) in roots.into_iter().enumerate() {
             let label = root.label.clone();
             rows = rows.child(
-                widgets::list_row(("ds-root", i), L::Folder, root.label, Some(root.path), None, p)
-                    .on_click(cx.listener(move |v, _, _, cx| v.device_sync_go(label.clone(), cx))),
+                widgets::list_row(("ds-root-row", i), L::Folder, root.label, Some(root.path), None, p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.device_sync_root(label.clone(), cx))),
             );
         }
     } else {

@@ -724,6 +724,7 @@ impl ServicesView {
             roots: Vec::new(),
             root: String::new(),
             path: String::new(),
+            at_roots: true,
             entries: Vec::new(),
             loading: true,
             error: None,
@@ -841,15 +842,16 @@ impl ServicesView {
                     match result {
                         Ok(roots) => {
                             s.roots = roots;
+                            // Never enter the first root by itself: the root list is the way in.
                             if s.root.is_empty() {
-                                s.root = s.roots.first().map(|r| r.id.clone()).unwrap_or_default();
+                                s.entries.clear();
                             }
                         }
                         Err(e) => s.error = Some(e),
                     }
                 }
-                let (root, path) = v.remote.as_ref().map(|s| (s.root.clone(), s.path.clone())).unwrap_or_default();
-                if root.is_empty() {
+                let (root, path, at_roots) = v.remote.as_ref().map(|s| (s.root.clone(), s.path.clone(), s.at_roots)).unwrap_or_default();
+                if root.is_empty() || at_roots {
                     cx.notify();
                 } else {
                     v.remote_refresh(root, path, cx);
@@ -864,8 +866,27 @@ impl ServicesView {
         if let Some(s) = &mut self.remote {
             s.root = root.clone();
             s.path = path.clone();
+            s.at_roots = false;
         }
         self.remote_refresh(root, path, cx);
+    }
+
+    /// Back to the device's root list: the root and the path stay, so entering
+    /// that root again resumes where the user was.
+    pub(super) fn remote_roots(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.remote {
+            s.at_roots = true;
+        }
+        cx.notify();
+    }
+
+    /// A root chip: enters it, or resumes the kept path of the same root.
+    pub(super) fn remote_enter_root(&mut self, id: String, cx: &mut Context<Self>) {
+        let path = match &self.remote {
+            Some(s) if s.root == id => s.path.clone(),
+            _ => String::new(),
+        };
+        self.remote_go(id, path, cx);
     }
 
     fn remote_refresh(&mut self, root: String, path: String, cx: &mut Context<Self>) {
@@ -919,6 +940,12 @@ impl ServicesView {
     }
 
     pub(super) fn remote_back(&mut self, cx: &mut Context<Self>) {
+        // Back goes to the root list first (keeping where the user was), then
+        // out to the devices.
+        if self.remote.as_ref().is_some_and(|s| !s.at_roots) {
+            self.remote_roots(cx);
+            return;
+        }
         self.remote = None;
         cx.notify();
     }

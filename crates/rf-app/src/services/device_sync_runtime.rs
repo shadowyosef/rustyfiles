@@ -9,7 +9,7 @@
 //! never waits on anything while the interface thread holds the lock.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use rf_device_sync::trust::TrustedPeer;
@@ -27,6 +27,26 @@ pub use super::device_sync_peers::{join_path, load_peers, normalize_address, sav
 /// How many clipboard texts are kept (the engine's own ring keeps 20 too).
 const HISTORY: usize = 20;
 
+/// The folder shared when the settings name none: the user's home folder, so
+/// a fresh install has something the phone can browse.
+pub fn default_root() -> Option<PathBuf> {
+    dirs::home_dir().filter(|home| home.is_dir())
+}
+
+/// Whether two paths name the same folder (Windows ignores case and a
+/// trailing separator; a path that is not there is compared as written).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let clean = |path: &Path| {
+        path.canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string()
+    };
+    let (a, b) = (clean(a), clean(b));
+    if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b }
+}
+
 struct Inner {
     settings: Settings,
     server: Option<ServerHandle>,
@@ -40,6 +60,9 @@ struct Inner {
     pin: String,
     /// The bound port while running, the settings' one otherwise.
     port: u16,
+    /// The folders the running server shares, as it read them at its start:
+    /// a change in the settings applies at the next start.
+    server_roots: Vec<PathBuf>,
     peers: Vec<PairedDevice>,
     clients: HashMap<String, Client>,
     history: Vec<ClipboardText>,
@@ -49,6 +72,15 @@ struct Inner {
     pairing_ask: Option<PairingCode>,
     error: Option<String>,
     event: Option<String>,
+}
+
+/// One device connected now, as the page's header and the sidebar name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedDevice {
+    pub name: String,
+    /// The device's own words for its system ("Android 15"), empty when it
+    /// announced none.
+    pub platform: String,
 }
 
 /// The one Device Sync runtime of this app run (cheap to clone: shared state).
@@ -78,6 +110,7 @@ pub fn runtime() -> &'static DeviceSyncRuntime {
                 starting: false,
                 stopped: false,
                 pin: String::new(),
+                server_roots: Vec::new(),
                 peers: load_peers(&dir),
                 clients: HashMap::new(),
                 history: Vec::new(),
@@ -205,8 +238,15 @@ impl DeviceSyncRuntime {
             // The greeting announces the machine as it is now, and the
             // switches this start enforces.
             settings.info = super::device_sync_this::info(&settings);
+            // A fresh install shares the home folder: a server with no roots
+            // gives the other device nothing to browse. The file stays the
+            // truth once the user edits the list.
+            if settings.roots.is_empty() && !settings.roots_edited {
+                settings.roots = default_root().into_iter().collect();
+            }
             settings
         };
+        let started_roots = settings.roots.clone();
         // The same trust store the LAN side reads, so a pairing saved by
         // either thread is accepted by the server at once.
         let trust = self.lan.trust();
@@ -232,6 +272,7 @@ impl DeviceSyncRuntime {
                 );
                 inner.pin = server.pin().to_string();
                 inner.port = server.port();
+                inner.server_roots = started_roots;
                 inner.server = Some(server);
                 inner.error = None;
                 Ok(true)
@@ -265,6 +306,7 @@ impl DeviceSyncRuntime {
             inner.pairing_ask = None;
             // A later page open keeps it off unless the user starts it again.
             inner.stopped = true;
+            inner.server_roots.clear();
             inner.server.take()
         };
         if let Some(mut server) = server {
@@ -284,6 +326,60 @@ impl DeviceSyncRuntime {
 
     pub fn is_connected(&self, address: &str) -> bool {
         self.inner().clients.contains_key(address)
+    }
+
+    /// The devices connected now: the paired ones with an open client and the
+    /// trusted ones discovery keeps connected. Read from the state already in
+    /// memory (nothing is sampled on the network), so the sidebar can ask
+    /// while it draws.
+    pub fn connected_devices(&self) -> Vec<ConnectedDevice> {
+        let mut devices = Vec::new();
+        {
+            let inner = self.inner();
+            for (address, client) in &inner.clients {
+                let name = inner
+                    .peers
+                    .iter()
+                    .find(|saved| saved.address == *address)
+                    .map(|saved| saved.name.clone())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| client.peer().name.clone());
+                let name = if name.trim().is_empty() { address.clone() } else { name };
+                let os = &client.peer_info().os;
+                let platform = if os.trim().is_empty() { client.peer().platform.clone() } else { os.clone() };
+                add_device(&mut devices, name, platform);
+            }
+        }
+        let trusted = self.lan.trusted();
+        for device in self.lan.connected() {
+            let name = trusted
+                .iter()
+                .find(|peer| peer.device == device)
+                .map(|peer| peer.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| device.chars().take(8).collect());
+            let platform = self.lan.peer_info(&device).map(|info| info.os).unwrap_or_default();
+            add_device(&mut devices, name, platform);
+        }
+        devices.sort_by_key(|device| device.name.to_lowercase());
+        devices
+    }
+
+    /// The folders this device shares: the settings' list, or the home folder
+    /// when the user never set one. Once the list is edited the file is the
+    /// truth, an empty list included.
+    pub fn shared_roots(&self) -> Vec<PathBuf> {
+        let settings = self.settings();
+        if settings.roots.is_empty() && !settings.roots_edited {
+            default_root().into_iter().collect()
+        } else {
+            settings.roots
+        }
+    }
+
+    /// The folders the running server shares (read at its start).
+    pub fn server_roots(&self) -> Vec<PathBuf> {
+        self.inner().server_roots.clone()
     }
 
     /// What the open connection to `address` announced about that device.
@@ -565,6 +661,20 @@ impl DeviceSyncRuntime {
     }
 }
 
+/// Adds one connected device, folding a second connection to the same device
+/// (the same name) into the first.
+fn add_device(devices: &mut Vec<ConnectedDevice>, name: String, platform: String) {
+    let name = name.trim().to_string();
+    let platform = platform.trim().to_string();
+    if let Some(seen) = devices.iter_mut().find(|device| device.name.eq_ignore_ascii_case(&name)) {
+        if seen.platform.is_empty() {
+            seen.platform = platform;
+        }
+        return;
+    }
+    devices.push(ConnectedDevice { name, platform });
+}
+
 /// Keeps one text in the ring, newest first, without duplicates; returns
 /// whether it was new.
 fn merge_history(history: &mut Vec<ClipboardText>, item: ClipboardText) -> bool {
@@ -643,6 +753,34 @@ fn on_clipboard(shared: &Arc<Mutex<Inner>>, item: ClipboardText) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_connected_twice_is_one_row() {
+        let mut devices = Vec::new();
+        add_device(&mut devices, "Galaxy A52".into(), String::new());
+        add_device(&mut devices, " galaxy a52 ".into(), "Android 15".into());
+        assert_eq!(
+            devices,
+            vec![ConnectedDevice {
+                name: "Galaxy A52".into(),
+                platform: "Android 15".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_the_same_with_a_separator_or_another_case() {
+        let dir = std::env::temp_dir().join(format!("rf-ds-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let with_separator = PathBuf::from(format!("{}\\", dir.display()));
+        assert!(same_folder(&dir, &with_separator));
+        assert!(!same_folder(&dir, &dir.join("other")));
+        if cfg!(windows) {
+            let upper = PathBuf::from(dir.to_string_lossy().to_uppercase());
+            assert!(same_folder(&dir, &upper), "Windows paths ignore case");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_history_keeps_the_newest_without_repeats() {

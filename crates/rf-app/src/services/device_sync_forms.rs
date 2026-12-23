@@ -59,7 +59,12 @@ impl DeviceSyncForm {
         }
         let mut settings = self.settings.clone();
         settings.port = port;
-        settings.roots = self.roots.clone();
+        // Only an edited list is the user's: saving the dialog untouched
+        // keeps the home-folder default a default.
+        if self.roots != self.settings.roots {
+            settings.roots = self.roots.clone();
+            settings.roots_edited = true;
+        }
         Ok(settings)
     }
 

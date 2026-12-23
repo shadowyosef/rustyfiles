@@ -9248,6 +9248,45 @@ impl Workspace {
                 cx,
                 &[],
             ));
+            // The devices connected now, small under Device Sync: the runtime keeps the list, so
+            // nothing is sampled here (and a rail has no room for names).
+            if !rail {
+                let devices = crate::services::device_sync_runtime::runtime().connected_devices();
+                for (i, device) in devices.into_iter().enumerate() {
+                    let target = Location::Service("device-sync".into());
+                    col = col.child(
+                        h_flex()
+                            .id(("sb-ds-device", i))
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .ml(px(16.))
+                            .mr(px(8.))
+                            .pl(px(16.))
+                            .pr(px(8.))
+                            .gap_2()
+                            .items_center()
+                            .rounded(theme::RADIUS_SM)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .hover(|d| d.bg(p.hover))
+                            .aria_label(format!("{}: {}", t!("Connected device"), device.name))
+                            .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(crate::services::widgets::running_green()))
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(device.name.clone()))
+                            .when(!device.platform.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_color(p.text_tertiary)
+                                        .child(device.platform.clone()),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.navigate(target.clone(), window, cx))),
+                    );
+                }
+            }
         }
         // SN-END services
         // the folder tree stands right under the pinned folders, above the drives and the tags (the

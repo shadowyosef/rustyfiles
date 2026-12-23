@@ -3,6 +3,8 @@
 //! call on the background executor and never on the interface thread. They are
 //! `ServicesView` methods so the page calls them like its own.
 
+use std::path::PathBuf;
+
 use gpui_kit::*;
 
 use crate::prompt::{self, Button, Kind};
@@ -78,7 +80,9 @@ impl ServicesView {
     }
 
     pub(super) fn device_sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.device_sync.settings();
+        let mut settings = self.device_sync.settings();
+        // The dialog shows what the page shows: the home-folder default too.
+        settings.roots = self.device_sync.shared_roots();
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let body = super::device_sync_forms::body(settings, slot.clone());
         let runtime = self.device_sync.clone();
@@ -102,6 +106,53 @@ impl ServicesView {
             window,
             cx,
         );
+    }
+
+    /// Adds one shared folder with the native picker, right from the page.
+    /// The running server keeps the list it started with.
+    pub(super) fn device_sync_add_root(&mut self, cx: &mut Context<Self>) {
+        let (tx, rx) = futures::channel::oneshot::channel::<Option<PathBuf>>();
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose the folder to share"), rf_win::dialogs::Pick::Folder));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(path)) = rx.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                v.device_sync_edit_roots(cx, |roots| {
+                    if !roots.iter().any(|root| device_sync_runtime::same_folder(root, &path)) {
+                        roots.push(path);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn device_sync_remove_root(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.device_sync_edit_roots(cx, |roots| roots.retain(|root| !device_sync_runtime::same_folder(root, &path)));
+    }
+
+    /// Saves an edit of the shared folders. It starts from what the page
+    /// shows (the home-folder default may not be in the file) and marks the
+    /// list as the user's, so an emptied one stays empty.
+    fn device_sync_edit_roots(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Vec<PathBuf>)) {
+        let mut settings = self.device_sync.settings();
+        let mut roots = self.device_sync.shared_roots();
+        change(&mut roots);
+        settings.roots = roots;
+        settings.roots_edited = true;
+        match self.device_sync.save_settings(settings) {
+            Ok(()) => {
+                self.notice = Some(if self.device_sync_ui.running {
+                    t!("Saved: it applies the next time the server starts.").to_string()
+                } else {
+                    t!("Settings saved").to_string()
+                });
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
     }
 
     pub(super) fn device_sync_toggle_allow_write(&mut self, cx: &mut Context<Self>) {
@@ -249,19 +300,28 @@ impl ServicesView {
     /// One folder in the browser (an empty path is the roots again).
     pub(super) fn device_sync_go(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(address) = self.device_sync_ui.open.clone() else { return };
-        self.device_sync_ui.path = path.clone();
         if path.is_empty() {
-            self.device_sync_ui.entries.clear();
+            // The root list: the path stays, so the same root resumes it.
+            self.device_sync_ui.at_roots = true;
             self.device_sync_ui.loading = false;
             cx.notify();
             return;
         }
+        self.device_sync_ui.at_roots = false;
+        self.device_sync_ui.path = path.clone();
         self.device_sync_ui.loading = true;
         let runtime = self.device_sync.clone();
         self.run_ds(cx, move || runtime.list(&address, &path), |v, entries, _cx| {
             v.device_sync_ui.loading = false;
             v.device_sync_ui.entries = entries;
         });
+    }
+
+    /// A root row: enters the root, or resumes the path kept when the user
+    /// went back to the root list.
+    pub(super) fn device_sync_root(&mut self, label: String, cx: &mut Context<Self>) {
+        let target = root_target(&label, &self.device_sync_ui.path);
+        self.device_sync_go(target, cx);
     }
 
     /// Downloads one file of the open device into Downloads.
@@ -435,5 +495,24 @@ impl ServicesView {
             v.notice = Some(t!("Device forgotten").to_string());
             v.error = None;
         });
+    }
+}
+
+/// The path a root row opens: the kept path when it is inside that root (the
+/// user went back to the root list), else the root itself.
+fn root_target(label: &str, kept: &str) -> String {
+    if kept.split('/').next() == Some(label) { kept.to_string() } else { label.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::root_target;
+
+    #[test]
+    fn a_root_resumes_the_kept_path_only_when_it_is_inside_it() {
+        assert_eq!(root_target("Docs", "Docs/a/b"), "Docs/a/b");
+        assert_eq!(root_target("Docs", "Other/a"), "Docs");
+        assert_eq!(root_target("Docs", ""), "Docs");
+        assert_eq!(root_target("Docs", "Docs"), "Docs");
     }
 }

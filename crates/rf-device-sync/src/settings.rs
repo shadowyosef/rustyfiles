@@ -19,6 +19,10 @@ pub struct Settings {
     pub name: String,
     /// The folders shared with paired devices.
     pub roots: Vec<PathBuf>,
+    /// The user edited [`roots`](Self::roots): an empty list then means
+    /// nothing is shared, instead of the app's home-folder default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub roots_edited: bool,
     /// May paired devices write into the shared folders?
     pub allow_write: bool,
     /// May paired devices exchange clipboard text with us? Off until the
@@ -49,6 +53,7 @@ impl Default for Settings {
             port: DEFAULT_PORT,
             name: computer_name(),
             roots: Vec::new(),
+            roots_edited: false,
             allow_write: false,
             allow_clipboard: false,
             pin: String::new(),
@@ -125,6 +130,11 @@ impl Settings {
     }
 }
 
+/// Keeps a false switch out of the saved file (the default is the absence).
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The computer's name, or "device" where the system does not tell us.
 fn computer_name() -> String {
     std::env::var("COMPUTERNAME")
@@ -145,6 +155,7 @@ mod tests {
         assert!(!settings.allow_write);
         assert!(!settings.allow_clipboard);
         assert!(settings.roots.is_empty());
+        assert!(!settings.roots_edited, "the home-folder default applies until the user edits the list");
         assert!(!settings.name.is_empty());
         assert!(!settings.pairing_enabled, "the new layer is off by default");
         assert!(settings.server_auto_start);
@@ -158,6 +169,7 @@ mod tests {
             port: 45999,
             name: "laptop".into(),
             roots: vec![PathBuf::from("D:\\shared")],
+            roots_edited: true,
             allow_write: true,
             allow_clipboard: true,
             pin: "123456".into(),
@@ -193,6 +205,7 @@ mod tests {
         assert_eq!(settings.port, 45000);
         assert!(settings.allow_write);
         assert!(!settings.allow_clipboard);
+        assert!(!settings.roots_edited, "an old file keeps the default");
         assert_eq!(settings.name, Settings::default().name);
         assert_eq!(settings.device.len(), 32);
         assert!(!settings.pairing_enabled);

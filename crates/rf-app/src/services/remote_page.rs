@@ -23,6 +23,8 @@ pub struct RemoteShare {
     pub roots: Vec<Root>,
     pub root: String,
     pub path: String,
+    /// The root list is showing: `root` and `path` stay kept for the way back in.
+    pub at_roots: bool,
     pub entries: Vec<Entry>,
     pub loading: bool,
     pub error: Option<String>,
@@ -31,7 +33,10 @@ pub struct RemoteShare {
 pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
     let Some(session) = view.remote.as_ref() else { return div().into_any_element() };
     let device = session.device.clone();
-    let (roots, root, path, entries) = (session.roots.clone(), session.root.clone(), session.path.clone(), session.entries.clone());
+    let (roots, root, path) = (session.roots.clone(), session.root.clone(), session.path.clone());
+    let at_roots = session.at_roots;
+    // At the root list the kept path is not drawn: the roots are what is open.
+    let entries = if at_roots { Vec::new() } else { session.entries.clone() };
     let (loading, error) = (session.loading, session.error.clone());
     let signed_in = session.client.signed_in();
     let generic = session.client.is_generic();
@@ -96,18 +101,18 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         let mut chips = h_flex().gap_1().flex_wrap().px_1().pb_2();
         for (i, r) in roots.iter().enumerate() {
             let id = r.id.clone();
-            let here = r.id == root;
+            let here = !at_roots && r.id == root;
             chips = chips.child(
                 widgets::button(("svc-remote-root", i), r.label.clone(), here, p)
-                    .on_click(cx.listener(move |v, _, _, cx| v.remote_go(id.clone(), String::new(), cx))),
+                    .on_click(cx.listener(move |v, _, _, cx| v.remote_enter_root(id.clone(), cx))),
             );
         }
         col = col.child(chips);
     }
     if !root.is_empty() {
-        col = col.child(breadcrumb(view, &root, &path, p, cx));
+        col = col.child(breadcrumb(view, &root, &path, at_roots, p, cx));
     }
-    if !loading && entries.is_empty() && error.is_none() && !root.is_empty() {
+    if !loading && entries.is_empty() && error.is_none() && !root.is_empty() && !at_roots {
         col = col.child(widgets::empty_state(t!("This folder is empty."), p));
     }
     for (i, entry) in entries.into_iter().enumerate() {
@@ -145,10 +150,12 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     col.into_any_element()
 }
 
-fn breadcrumb(view: &ServicesView, root: &str, path: &str, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+fn breadcrumb(view: &ServicesView, root: &str, path: &str, at_roots: bool, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
     let label = view.remote.as_ref().and_then(|s| s.roots.iter().find(|r| r.id == root)).map(|r| r.label.clone()).unwrap_or_else(|| root.to_string());
     let mut row = h_flex().gap_1().items_center().flex_wrap().px_1().pb_2();
-    let at_root = path.is_empty();
+    row = row.child(crumb("svc-remote-crumb-all", t!("All").to_string(), at_roots, p).on_click(cx.listener(|v, _, _, cx| v.remote_roots(cx))));
+    row = row.child(div().text_xs().text_color(p.text_tertiary).child("/"));
+    let at_root = !at_roots && path.is_empty();
     row = row.child(crumb("svc-remote-crumb-root", label, at_root, p).on_click(cx.listener(|v, _, _, cx| {
         let root = v.remote_root();
         v.remote_go(root, String::new(), cx);
