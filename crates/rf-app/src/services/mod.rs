@@ -19,8 +19,10 @@
 //!
 //! Device Sync (`Location::Service("device-sync")`) is the `rf-device-sync`
 //! engine with a page here: `device_sync_runtime` keeps the server, the paired
-//! devices and the clipboard ring, `device_sync_page` draws them and
-//! `device_sync_forms` is its settings dialog.
+//! devices and the clipboard ring, `device_sync_lan` discovery, the trusted
+//! devices, pairing and auto-connect, `device_sync_page` and
+//! `device_sync_nearby` draw them and `device_sync_forms` is its settings
+//! dialog.
 
 pub mod azkar_edit;
 pub mod azkar_forms;
@@ -29,7 +31,10 @@ pub mod azkar_page;
 pub mod azkar_runtime;
 pub mod device_sync_actions;
 pub mod device_sync_forms;
+pub mod device_sync_lan;
+pub mod device_sync_nearby;
 pub mod device_sync_page;
+pub mod device_sync_peers;
 pub mod device_sync_runtime;
 pub mod firewall;
 pub mod forms;

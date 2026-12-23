@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::prompt::{self, Button, Kind};
 use crate::t;
 
+use super::device_sync_lan::PairingCode;
 use super::device_sync_runtime;
 use super::device_sync_page::free_path;
 use super::view::ServicesView;
@@ -57,7 +58,7 @@ impl ServicesView {
             );
         } else {
             self.device_sync_ui.running = true;
-            self.run_ds(cx, move || runtime.start_server(), |v, _, _cx| {
+            self.run_ds(cx, move || runtime.start_server().map(|_| ()), |v, _, _cx| {
                 v.notice = Some(t!("Server started").to_string());
                 v.device_sync_ui.pin = v.device_sync.pin();
                 v.device_sync_ui.address = v.device_sync.address();
@@ -296,5 +297,65 @@ impl ServicesView {
     pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {
         self.device_sync_ui.close();
         cx.notify();
+    }
+
+    /// What opening the page does, in the background: discovery on and the
+    /// server up when its setting says so (never in the middle of a draw).
+    pub(super) fn device_sync_open(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        cx.spawn(async move |this, cx| {
+            let started = cx.background_executor().spawn(async move { runtime.open_page() }).await;
+            let _ = this.update(cx, |v, cx| {
+                if started {
+                    v.device_sync_ui.running = true;
+                    v.device_sync_ui.pin = v.device_sync.pin();
+                    v.device_sync_ui.address = v.device_sync.address();
+                    v.notice = Some(t!("Server started").to_string());
+                }
+                if let Some(error) = v.device_sync.take_error() {
+                    v.error = Some(error);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Pairs with a nearby device: the code appears in a dialog (opened
+    /// after the draw that sees it) and the pairing thread waits for it.
+    pub(super) fn device_sync_pair_nearby(&mut self, device: String, cx: &mut Context<Self>) {
+        if self.device_sync_ui.pairing.is_some() {
+            return;
+        }
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || runtime.pair_nearby(&device), |v, trusted, _cx| {
+            let name = if trusted.name.is_empty() { trusted.fingerprint } else { trusted.name };
+            v.notice = Some(format!("{} {name}", t!("Paired with")));
+            v.error = None;
+        });
+    }
+
+    /// The dialog's Approve (`true`) or Reject (`false`).
+    pub(super) fn device_sync_pair_answer(&mut self, approve: bool, cx: &mut Context<Self>) {
+        // The opened-dialog marker stays until the pairing is over: clearing
+        // it now would open the same dialog again on the next draw.
+        if !self.device_sync.answer_pairing(approve) && approve {
+            self.notice = Some(t!("The pairing is no longer waiting").to_string());
+        }
+        cx.notify();
+    }
+
+    /// Opens the code's prompt: called after a draw, never from inside one.
+    pub(super) fn device_sync_pair_dialog(&mut self, pair: PairingCode, window: &mut Window, cx: &mut Context<Self>) {
+        super::device_sync_nearby::open_pairing_code(pair, window, cx);
+    }
+
+    /// Forgets a trusted device here and on the other side when it is reachable.
+    pub(super) fn device_sync_forget_trusted(&mut self, device: String, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        self.run_ds(cx, move || runtime.unpair_trusted(&device), |v, _, _cx| {
+            v.notice = Some(t!("Device forgotten").to_string());
+            v.error = None;
+        });
     }
 }

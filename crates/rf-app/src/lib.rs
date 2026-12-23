@@ -646,6 +646,9 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     ferry::init(cx);
     // the Azkar reminder island and its toast (their own always-on-top window, off the Dock)
     crate::services::azkar_island::autostart(cx);
+    // Web Share with "start sharing when the computer starts": the server comes up with the app
+    // (its port is bound on a thread of its own)
+    crate::services::runtime::runtime().start_with_app();
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
 }
 

@@ -843,6 +843,8 @@ pub struct Workspace {
     /// This frame's strip gave the selected tab its lens / the "+" button its lens. A frame that ends without a claim takes the lens out.
     tab_lens_claimed: bool,
     plus_lens_claimed: bool,
+    /// A Web Share stop is running off the UI thread (the title bar's toggle waits for it).
+    share_stopping: bool,
     /// Address-bar folder completions for the typed text, and the highlighted one.
     addr_suggest: Vec<PathBuf>,
     addr_sel: Option<usize>,
@@ -2736,6 +2738,7 @@ impl Workspace {
             tab_lens: false,
             tab_lens_claimed: false,
             plus_lens_claimed: false,
+            share_stopping: false,
             addr_suggest: Vec::new(),
             addr_sel: None,
             _addr_task: None,
@@ -5877,6 +5880,7 @@ impl Workspace {
             let (tabs, plus) = self.render_top_tab_strip(p, tab_strip_w, control_margin, window, cx);
             (Some(tabs), Some(plus))
         };
+        let share = self.share_toggle(p, popups_open, cx);
 
         TitleBar::new()
             .h(theme::titlebar_h())
@@ -5914,8 +5918,69 @@ impl Workspace {
                     )
                     .children(session_label)
                     .children(tabs)
-                    .children(new_tab),
+                    .children(new_tab)
+                    .child(share),
             )
+    }
+
+    /// The Web Share toggle at the right of the title bar: it shows whether the server runs and
+    /// starts or stops it (the Services page's Start / Stop, reachable from every tab).
+    fn share_toggle(&mut self, p: &Palette, popups_open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let running = crate::services::runtime::runtime().is_running();
+        let stopping = self.share_stopping;
+        let tip = if stopping {
+            t!("Paylaşım sunucusu durduruluyor…")
+        } else if running {
+            t!("Web Share açık · durdurmak için tıkla")
+        } else {
+            t!("Web Share kapalı · başlatmak için tıkla")
+        };
+        div()
+            .id("share-toggle")
+            .role(Role::Button)
+            .aria_label(tip)
+            .flex_shrink_0()
+            .ml(px(4.))
+            .mb(px(2.))
+            .size(px(TITLEBAR_SHARE_SIZE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .when(running || stopping, |d| d.bg(p.accent.opacity(0.14)).text_color(p.accent))
+            .when(!running && !stopping, |d| d.text_color(p.text_secondary))
+            .hover(|s| s.bg(p.hover))
+            .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)))
+            .child(Icon::new(L::Server).size(px(14.)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_web_share(window, cx)))
+            .into_any_element()
+    }
+
+    /// Starts or stops Web Share from the title bar. Stopping runs off the UI thread: it may
+    /// wait for an open request (and for the port to come free).
+    fn toggle_web_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.share_stopping {
+            return;
+        }
+        let runtime = crate::services::runtime::runtime().clone();
+        if runtime.is_running() {
+            self.share_stopping = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().spawn(async move { runtime.stop() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.share_stopping = false;
+                    cx.refresh_windows();
+                });
+            })
+            .detach();
+        } else {
+            match runtime.start() {
+                Ok(()) => cx.refresh_windows(),
+                Err(e) => crate::prompt::notice(t!("Web Share"), e, window, cx),
+            }
+        }
     }
 
     /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
@@ -9971,6 +10036,8 @@ fn format_selection_status(
 const TITLEBAR_LEAD: f32 = 32.;
 const TITLEBAR_WINDOW_BUTTONS_W: f32 = 150.;
 const TITLEBAR_NEW_TAB_SIZE: f32 = 28.;
+/// The Web Share toggle at the right of the title bar.
+const TITLEBAR_SHARE_SIZE: f32 = 28.;
 const SESSION_LABEL_MAX_W: f32 = 180.;
 const SESSION_ICON_SIZE: f32 = 13.;
 /// New tab: the "+" box grows to a tab, then the next "+" slides out from behind it.
@@ -10289,7 +10356,7 @@ fn titlebar_session_label_max_width(
     control_margin: f32,
 ) -> f32 {
     if vertical_tabs {
-        (titlebar_content_width(viewport_width, vertical_tabs_width) - TITLEBAR_LEAD - control_margin).clamp(0., SESSION_LABEL_MAX_W)
+        (titlebar_content_width(viewport_width, vertical_tabs_width) - TITLEBAR_LEAD - TITLEBAR_SHARE_SIZE - 2. * control_margin).clamp(0., SESSION_LABEL_MAX_W)
     } else {
         session_label_max_width(viewport_width, control_margin)
     }
@@ -10306,7 +10373,7 @@ fn equal_tab_width(strip_width: f32, tabs: usize, gap: f32) -> f32 {
 fn titlebar_tabs_width(viewport_width: f32, session_label_width: Option<f32>, control_margin: f32) -> f32 {
     let titlebar_width = titlebar_content_width(viewport_width, 0.);
     let session_label_width = session_label_width.map_or(0., |width| width + control_margin);
-    (titlebar_width - TITLEBAR_LEAD - TITLEBAR_NEW_TAB_SIZE - control_margin - session_label_width).max(0.)
+    (titlebar_width - TITLEBAR_LEAD - TITLEBAR_NEW_TAB_SIZE - TITLEBAR_SHARE_SIZE - 2. * control_margin - session_label_width).max(0.)
 }
 
 fn should_scroll_active_tab(last_scrolled_tab: Option<usize>, active_tab: usize, last_strip_width: f32, strip_width: f32) -> bool {
@@ -13189,7 +13256,7 @@ mod sidebar_width_tests {
 mod responsive_chrome_tests {
     use super::{
         CONTENT_BORDER_W, CONTENT_CARD_RIGHT_MARGIN_W, NARROW_PREVIEW_LIST_MIN_W, SESSION_LABEL_MAX_W, SHELF_MIN_W,
-        SHELF_W, STATUS_CENTER_BUTTON_W, TAB_MIN_W, TITLEBAR_LEAD, TITLEBAR_NEW_TAB_SIZE, TITLEBAR_WINDOW_BUTTONS_W, VTAB_COLLAPSED_W,
+        SHELF_W, STATUS_CENTER_BUTTON_W, TAB_MIN_W, TITLEBAR_LEAD, TITLEBAR_NEW_TAB_SIZE, TITLEBAR_SHARE_SIZE, TITLEBAR_WINDOW_BUTTONS_W, VTAB_COLLAPSED_W,
         docked_right_preview_width, normal_narrow_preview_fits, session_label_max_width, session_text_width, shelf_width,
         should_scroll_active_tab, titlebar_content_width, titlebar_session_label_max_width, titlebar_tabs_width, toolbar_chrome,
     };
@@ -13264,15 +13331,15 @@ mod responsive_chrome_tests {
     }
 
     #[test]
-    fn long_session_label_keeps_the_plus_and_minimum_tab_viewport_at_320_pixels() {
+    fn a_narrow_titlebar_keeps_the_share_toggle_and_the_plus() {
         let label_max_width = session_label_max_width(320., 4.);
-        assert_eq!(label_max_width, 30.);
+        assert_eq!(label_max_width, 0.);
         assert_eq!(session_label_max_width(1000., 4.), SESSION_LABEL_MAX_W);
-        assert_eq!(titlebar_tabs_width(320., Some(label_max_width), 4.), TAB_MIN_W);
+        assert_eq!(titlebar_tabs_width(320., Some(label_max_width), 4.), 70.);
         assert_eq!(titlebar_content_width(320., VTAB_COLLAPSED_W), 320. - VTAB_COLLAPSED_W - TITLEBAR_WINDOW_BUTTONS_W);
         assert_eq!(
             titlebar_session_label_max_width(320., VTAB_COLLAPSED_W, true, 4.),
-            320. - VTAB_COLLAPSED_W - TITLEBAR_WINDOW_BUTTONS_W - TITLEBAR_LEAD - 4.,
+            320. - VTAB_COLLAPSED_W - TITLEBAR_WINDOW_BUTTONS_W - TITLEBAR_LEAD - TITLEBAR_SHARE_SIZE - 8.,
         );
     }
 
@@ -13280,7 +13347,7 @@ mod responsive_chrome_tests {
     fn titlebar_tab_width_accounts_for_the_new_tab_button_with_its_padding() {
         for margin in [3., 4., 6.] {
             let tabs = titlebar_tabs_width(1000., None, margin);
-            assert_eq!(tabs + TITLEBAR_LEAD + TITLEBAR_NEW_TAB_SIZE + margin + TITLEBAR_WINDOW_BUTTONS_W, 1000.);
+            assert_eq!(tabs + TITLEBAR_LEAD + TITLEBAR_NEW_TAB_SIZE + TITLEBAR_SHARE_SIZE + 2. * margin + TITLEBAR_WINDOW_BUTTONS_W, 1000.);
         }
     }
 
@@ -13291,7 +13358,10 @@ mod responsive_chrome_tests {
             assert_eq!(label, expected_label);
             let strip = titlebar_tabs_width(600., Some(label), margin);
             let tabs = 2. * (super::equal_tab_width(strip, 2, margin) + margin);
-            assert_eq!(tabs + margin + label + TITLEBAR_LEAD + margin + TITLEBAR_NEW_TAB_SIZE + TITLEBAR_WINDOW_BUTTONS_W, 600.);
+            assert_eq!(
+                tabs + margin + label + TITLEBAR_LEAD + margin + TITLEBAR_NEW_TAB_SIZE + margin + TITLEBAR_SHARE_SIZE + TITLEBAR_WINDOW_BUTTONS_W,
+                600.
+            );
         }
     }
 

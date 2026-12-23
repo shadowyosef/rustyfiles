@@ -113,6 +113,8 @@ impl Render for DeviceSyncForm {
         }
         let allow_write = self.settings.allow_write;
         let allow_clipboard = self.settings.allow_clipboard;
+        let pairing_enabled = self.settings.pairing_enabled;
+        let server_auto_start = self.settings.server_auto_start;
         v_flex()
             .gap_3()
             .child(field(
@@ -136,6 +138,23 @@ impl Render for DeviceSyncForm {
                 check_row("ds-form-clip", allow_clipboard, t!("Let paired devices exchange clipboard text with me").to_string(), &p).on_click(
                     cx.listener(|form, _, _, cx| {
                         form.settings.allow_clipboard = !form.settings.allow_clipboard;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                check_row("ds-form-pairing", pairing_enabled, t!("Require approval for new devices").to_string(), &p).on_click(
+                    cx.listener(|form, _, _, cx| {
+                        form.settings.pairing_enabled = !form.settings.pairing_enabled;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("The PIN flow keeps working when this is off.")))
+            .child(
+                check_row("ds-form-auto-start", server_auto_start, t!("Start the server when the page opens").to_string(), &p).on_click(
+                    cx.listener(|form, _, _, cx| {
+                        form.settings.server_auto_start = !form.settings.server_auto_start;
                         cx.notify();
                     }),
                 ),

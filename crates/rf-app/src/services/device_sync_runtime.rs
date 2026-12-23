@@ -12,74 +12,20 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use rf_device_sync::{Client, ClipboardText, Entry, Event, Peer, Root, Server, ServerHandle, Settings};
-use serde::{Deserialize, Serialize};
+use rf_device_sync::trust::TrustedPeer;
+use rf_device_sync::{Client, ClipboardText, Entry, Event, Peer, PeerInfo, Root, Server, ServerHandle, Settings};
 
 use crate::t;
 
+use super::device_sync_lan::{DeviceSyncLan, PairingCode};
 use super::runtime::data_dir;
 
-/// The paired devices' file, beside `device-sync.toml`.
-pub const PEERS_FILE: &str = "peers.toml";
+// The paired devices and the address text live in their own file; the page
+// and the shelf still reach them through this module.
+pub use super::device_sync_peers::{join_path, load_peers, normalize_address, save_peers, PairedDevice};
 
 /// How many clipboard texts are kept (the engine's own ring keeps 20 too).
 const HISTORY: usize = 20;
-
-/// One device that paired with this one: where it listens, the token it gave
-/// us, and the name it showed. The token is a secret: `peers.toml` is as
-/// private as the other config files.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairedDevice {
-    #[serde(default)]
-    pub name: String,
-    pub address: String,
-    pub token: String,
-}
-
-/// `peers.toml` itself (a struct: TOML has no top-level array).
-#[derive(Default, Serialize, Deserialize)]
-struct PeersFile {
-    #[serde(default)]
-    peers: Vec<PairedDevice>,
-}
-
-/// Reads `peers.toml`; a missing or broken file is an empty list (a device you
-/// cannot use is worse than one you pair again).
-pub fn load_peers(dir: &Path) -> Vec<PairedDevice> {
-    let Ok(text) = std::fs::read_to_string(dir.join(PEERS_FILE)) else { return Vec::new() };
-    toml::from_str::<PeersFile>(text.trim_start_matches('\u{feff}')).map(|file| file.peers).unwrap_or_else(|error| {
-        log::warn!("peers.toml: {error}");
-        Vec::new()
-    })
-}
-
-/// Writes `peers.toml` as UTF-8 (no BOM), creating `dir`.
-pub fn save_peers(dir: &Path, peers: &[PairedDevice]) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    let text = toml::to_string_pretty(&PeersFile { peers: peers.to_vec() }).map_err(|error| error.to_string())?;
-    std::fs::write(dir.join(PEERS_FILE), text).map_err(|error| format!("cannot write {}: {error}", dir.join(PEERS_FILE).display()))
-}
-
-/// The address a client wants from what the user typed or pasted: a bare
-/// `host:port` (the scheme the server shows is not typed into a TCP client).
-pub fn normalize_address(text: &str) -> Result<String, String> {
-    let text = text.trim();
-    let text = ["http://", "https://", "device-sync://"]
-        .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
-        .unwrap_or(text)
-        .trim_end_matches('/');
-    let bad = || t!("Use the address as ip:port, for example 192.168.1.10:45800").to_string();
-    let (host, port) = text.rsplit_once(':').ok_or_else(bad)?;
-    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
-    let port: u16 = port.trim().parse().map_err(|_| bad())?;
-    if host.is_empty() || port == 0 {
-        return Err(bad());
-    }
-    // An IPv6 host keeps its brackets: that is how a socket address reads it.
-    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    Ok(format!("{host}:{port}"))
-}
 
 struct Inner {
     settings: Settings,
@@ -87,6 +33,9 @@ struct Inner {
     /// A start is between the lock and `Server::start`: the callbacks lock
     /// this same state, so the lock is never held across that call.
     starting: bool,
+    /// The user stopped the server in this run: opening the page again must
+    /// not start it behind their back (`server_auto_start` is the default).
+    stopped: bool,
     /// The running server's PIN (fresh each start when the settings have none).
     pin: String,
     /// The bound port while running, the settings' one otherwise.
@@ -96,13 +45,19 @@ struct Inner {
     history: Vec<ClipboardText>,
     /// Texts received but not yet applied to the OS clipboard by the page.
     incoming: Vec<ClipboardText>,
+    /// A code the server is waiting on (another device asked to pair).
+    pairing_ask: Option<PairingCode>,
     error: Option<String>,
     event: Option<String>,
 }
 
 /// The one Device Sync runtime of this app run (cheap to clone: shared state).
 #[derive(Clone)]
-pub struct DeviceSyncRuntime(Arc<Mutex<Inner>>);
+pub struct DeviceSyncRuntime {
+    state: Arc<Mutex<Inner>>,
+    /// Discovery, the trusted devices and auto-connect, kept beside it.
+    lan: DeviceSyncLan,
+}
 
 static RUNTIME: OnceLock<DeviceSyncRuntime> = OnceLock::new();
 
@@ -115,19 +70,24 @@ pub fn runtime() -> &'static DeviceSyncRuntime {
             Ok(settings) => (settings, None),
             Err(error) => (Settings::default(), Some(error)),
         };
-        DeviceSyncRuntime(Arc::new(Mutex::new(Inner {
-            port: settings.port,
-            settings,
-            server: None,
-            starting: false,
-            pin: String::new(),
-            peers: load_peers(&dir),
-            clients: HashMap::new(),
-            history: Vec::new(),
-            incoming: Vec::new(),
-            error,
-            event: None,
-        })))
+        DeviceSyncRuntime {
+            state: Arc::new(Mutex::new(Inner {
+                port: settings.port,
+                settings,
+                server: None,
+                starting: false,
+                stopped: false,
+                pin: String::new(),
+                peers: load_peers(&dir),
+                clients: HashMap::new(),
+                history: Vec::new(),
+                incoming: Vec::new(),
+                pairing_ask: None,
+                error,
+                event: None,
+            })),
+            lan: DeviceSyncLan::new(&dir),
+        }
     })
 }
 
@@ -137,7 +97,7 @@ fn lock(state: &Arc<Mutex<Inner>>) -> MutexGuard<'_, Inner> {
 
 impl DeviceSyncRuntime {
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        lock(&self.0)
+        lock(&self.state)
     }
 
     pub fn settings(&self) -> Settings {
@@ -173,10 +133,11 @@ impl DeviceSyncRuntime {
         self.inner().pin.clone()
     }
 
-    /// The last error from a callback (a rejected pairing, a dead connection):
-    /// taken once by the page so it is shown once.
+    /// The last error from a callback (a rejected pairing, a dead connection)
+    /// or a LAN call: taken once by the page so it is shown once.
     pub fn take_error(&self) -> Option<String> {
-        self.inner().error.take()
+        let error = self.inner().error.take();
+        error.or_else(|| self.lan.take_error())
     }
 
     /// The last server event worth a line, once.
@@ -184,39 +145,75 @@ impl DeviceSyncRuntime {
         self.inner().event.take()
     }
 
-    /// Starts the server with the saved settings.
-    pub fn start_server(&self) -> Result<(), String> {
+    /// Starts the server with the saved settings; true when it started now.
+    pub fn start_server(&self) -> Result<bool, String> {
+        self.start(false)
+    }
+
+    /// Starts the server when the page opens and its setting says so (the
+    /// engine's `Server::start_if_enabled`); true when it started now.
+    /// Blocking (the bind and the beacon).
+    pub fn start_if_enabled(&self) -> Result<bool, String> {
+        self.start(true)
+    }
+
+    /// The one place both starts keep their server: `auto` goes through
+    /// `Server::start_if_enabled`, a manual press starts whichever the
+    /// settings say.
+    fn start(&self, auto: bool) -> Result<bool, String> {
         {
             let mut inner = self.inner();
-            if inner.server.is_some() || inner.starting {
-                return Ok(());
+            if inner.server.is_some() || inner.starting || (auto && (inner.stopped || !inner.settings.server_auto_start)) {
+                return Ok(false);
+            }
+            // A manual press is the user asking again: a later page open may
+            // auto-start as the setting says.
+            if !auto {
+                inner.stopped = false;
             }
             inner.starting = true;
         }
         let settings = self.settings();
-        let events = Arc::clone(&self.0);
-        let clips = Arc::clone(&self.0);
-        let result = Server::start(
-            settings,
-            move |event| on_event(&events, event),
-            move |item| on_clipboard(&clips, item),
-            |_| {},
-        );
+        // The same trust store the LAN side reads, so a pairing saved by
+        // either thread is accepted by the server at once.
+        let trust = self.lan.trust();
+        let events = Arc::clone(&self.state);
+        let clips = Arc::clone(&self.state);
+        let lan = self.lan.clone();
+        let on_event: Box<dyn Fn(Event) + Send + Sync> = Box::new(move |event| on_event(&events, &lan, event));
+        let on_clipboard: Box<dyn Fn(ClipboardText) + Send + Sync> = Box::new(move |item| on_clipboard(&clips, item));
+        let on_module: Box<dyn Fn(rf_device_sync::ModuleState) + Send + Sync> = Box::new(|_| {});
+        let result = if auto {
+            Server::start_if_enabled(settings, trust, on_event, on_clipboard, on_module)
+        } else {
+            Server::start_with_trust(settings, trust, on_event, on_clipboard, on_module).map(Some)
+        };
         let mut inner = self.inner();
         inner.starting = false;
         match result {
-            Ok(server) => {
+            Ok(Some(server)) => {
                 inner.pin = server.pin().to_string();
                 inner.port = server.port();
                 inner.server = Some(server);
                 inner.error = None;
-                Ok(())
+                Ok(true)
             }
+            Ok(None) => Ok(false),
             Err(error) => {
                 inner.error = Some(error.clone());
                 Err(error)
             }
         }
+    }
+
+    /// What the page does when it opens, from a background task: discovery
+    /// on, then the server when its setting says so. True when it started.
+    pub fn open_page(&self) -> bool {
+        if let Err(error) = self.lan.start_discovery() {
+            log::warn!("device sync: discovery: {error}");
+            self.lan.report(error);
+        }
+        matches!(self.start_if_enabled(), Ok(true))
     }
 
     /// Stops the server; it waits for the listener to end, so the page calls it
@@ -225,6 +222,10 @@ impl DeviceSyncRuntime {
         let server = {
             let mut inner = self.inner();
             inner.pin.clear();
+            // Its ask cannot be answered once the server is gone.
+            inner.pairing_ask = None;
+            // A later page open keeps it off unless the user starts it again.
+            inner.stopped = true;
             inner.server.take()
         };
         if let Some(mut server) = server {
@@ -243,6 +244,89 @@ impl DeviceSyncRuntime {
 
     pub fn is_connected(&self, address: &str) -> bool {
         self.inner().clients.contains_key(address)
+    }
+
+    /// The devices discovery hears now.
+    pub fn nearby(&self) -> Vec<PeerInfo> {
+        self.lan.nearby()
+    }
+
+    /// The trusted devices (mutual pairing keeps them in `device-sync-trusted.json`).
+    pub fn trusted(&self) -> Vec<TrustedPeer> {
+        self.lan.trusted()
+    }
+
+    /// The trusted devices with a connection kept open.
+    pub fn auto_connected(&self) -> Vec<String> {
+        self.lan.connected()
+    }
+
+    /// One second of the LAN poll: new nearby devices, a changed trust list.
+    pub fn tick_lan(&self) -> bool {
+        // The running server's id is the one its beacon carries (the settings'
+        // may have been made in memory when the file could not be read).
+        let device = {
+            let inner = self.inner();
+            inner
+                .server
+                .as_ref()
+                .map(|server| server.device().to_string())
+                .unwrap_or_else(|| inner.settings.device.clone())
+        };
+        self.lan.tick(&device)
+    }
+
+    /// Whether the 5-second auto-connect is due (the page then runs it in the background).
+    pub fn auto_connect_due(&self) -> bool {
+        self.lan.auto_connect_due()
+    }
+
+    /// Connects to trusted devices found nearby; blocking.
+    pub fn auto_connect(&self) {
+        self.lan.auto_connect(&self.settings().name)
+    }
+
+    /// The code waiting for the user, from this device's pairing or one the
+    /// server asked.
+    pub fn pairing(&self) -> Option<PairingCode> {
+        self.lan.pairing().or_else(|| self.inner().pairing_ask.clone())
+    }
+
+    /// The dialog's answer, for whichever side waits.
+    pub fn answer_pairing(&self, approve: bool) -> bool {
+        if self.lan.answer_pairing(approve) {
+            return true;
+        }
+        let ask = self.inner().pairing_ask.take();
+        let Some(ask) = ask else { return false };
+        let answered = {
+            let inner = self.inner();
+            inner.server.as_ref().is_some_and(|server| server.answer_pairing(&ask.device, approve))
+        };
+        if !answered {
+            self.inner().error = Some(t!("The pairing is no longer waiting").to_string());
+        }
+        answered
+    }
+
+    /// Pairs with a nearby device by the code both screens show; blocking.
+    pub fn pair_nearby(&self, device: &str) -> Result<TrustedPeer, String> {
+        let mut settings = self.settings();
+        let local = settings.ensure_device()?;
+        self.lan.pair(device, &local, &settings.name).map_err(|error| {
+            if error == "the user rejected" {
+                t!("Pairing rejected").to_string()
+            } else {
+                error
+            }
+        })
+    }
+
+    /// Forgets a trusted device here and on the other side; blocking.
+    pub fn unpair_trusted(&self, device: &str) -> Result<bool, String> {
+        let mut settings = self.settings();
+        let local = settings.ensure_device()?;
+        self.lan.unpair(device, &local, &settings.name)
     }
 
     /// Connects, pairs with the PIN the other device shows, and keeps the
@@ -395,25 +479,46 @@ fn merge_history(history: &mut Vec<ClipboardText>, item: ClipboardText) -> bool 
 }
 
 /// The server's events, kept for the page (and the error line).
-fn on_event(shared: &Arc<Mutex<Inner>>, event: Event) {
-    let mut inner = lock(shared);
-    match event {
-        Event::Started { port, pin } => {
-            inner.port = port;
-            inner.pin = pin;
+fn on_event(shared: &Arc<Mutex<Inner>>, lan: &DeviceSyncLan, event: Event) {
+    let mut forgotten = None;
+    let mut paired = false;
+    {
+        let mut inner = lock(shared);
+        match event {
+            Event::Started { port, pin } => {
+                inner.port = port;
+                inner.pin = pin;
+            }
+            Event::PairingRequest { peer, addr } => {
+                inner.event = Some(format!("{} {} ({addr})", t!("Pairing request from"), peer.name));
+            }
+            Event::PairingAsk { peer, code, device, .. } => {
+                // The page shows the code and answers with `answer_pairing`.
+                inner.pairing_ask = Some(PairingCode { device, name: peer.name, code, we_asked: false });
+            }
+            Event::Paired { peer, addr } => {
+                inner.pairing_ask = None;
+                inner.event = Some(format!("{} {} ({addr})", t!("Paired with"), peer.name));
+                paired = true;
+            }
+            Event::PairRejected { addr, reason } => {
+                inner.error = Some(format!("{addr}: {reason}"));
+            }
+            Event::Unpaired { device, name } => {
+                inner.event = Some(format!("{} {name}", t!("Device forgotten")));
+                forgotten = Some(device);
+            }
+            Event::Error { message } => {
+                inner.error = Some(message);
+            }
         }
-        Event::PairingRequest { peer, addr } => {
-            inner.event = Some(format!("{} {} ({addr})", t!("Pairing request from"), peer.name));
-        }
-        Event::Paired { peer, addr } => {
-            inner.event = Some(format!("{} {} ({addr})", t!("Paired with"), peer.name));
-        }
-        Event::PairRejected { addr, reason } => {
-            inner.error = Some(format!("{addr}: {reason}"));
-        }
-        Event::Error { message } => {
-            inner.error = Some(message);
-        }
+    }
+    // Outside the lock: the LAN state has its own, and the page reads it.
+    if let Some(device) = forgotten {
+        lan.forget_local(&device);
+    }
+    if paired {
+        lan.refresh_trusted();
     }
 }
 
@@ -428,46 +533,9 @@ fn on_clipboard(shared: &Arc<Mutex<Inner>>, item: ClipboardText) {
     }
 }
 
-/// One folder of a virtual path and one name, for an upload or a download.
-pub fn join_path(folder: &str, name: &str) -> String {
-    if folder.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", folder.trim_end_matches('/'), name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("rf-device-sync-{tag}-{}", std::process::id()))
-    }
-
-    #[test]
-    fn an_address_is_what_a_tcp_client_takes() {
-        assert_eq!(normalize_address(" 192.168.1.5:45800 ").unwrap(), "192.168.1.5:45800");
-        assert_eq!(normalize_address("device-sync://10.0.0.2:45800").unwrap(), "10.0.0.2:45800");
-        assert_eq!(normalize_address("http://host:1234/").unwrap(), "host:1234");
-        assert_eq!(normalize_address("[::1]:45800").unwrap(), "[::1]:45800");
-        for bad in ["", "host", "host:", "host:x", ":123", "host:0"] {
-            assert!(normalize_address(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn peers_roundtrip_through_their_file() {
-        let dir = temp_dir("peers");
-        let peers = vec![PairedDevice { name: "phone".into(), address: "10.0.0.2:45800".into(), token: "abc".into() }];
-        save_peers(&dir, &peers).unwrap();
-        assert_eq!(load_peers(&dir), peers);
-        let text = std::fs::read_to_string(dir.join(PEERS_FILE)).unwrap();
-        assert!(!text.starts_with('\u{feff}'));
-        std::fs::write(dir.join(PEERS_FILE), "not toml [").unwrap();
-        assert!(load_peers(&dir).is_empty(), "a broken file is no device");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn the_history_keeps_the_newest_without_repeats() {
@@ -480,11 +548,5 @@ mod tests {
         }
         assert_eq!(history.len(), HISTORY);
         assert_eq!(history[0].text, "t29");
-    }
-
-    #[test]
-    fn folders_and_names_join() {
-        assert_eq!(join_path("", "a.txt"), "a.txt");
-        assert_eq!(join_path("Docs/sub/", "a.txt"), "Docs/sub/a.txt");
     }
 }

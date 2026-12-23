@@ -168,6 +168,11 @@ impl ServicesView {
             device_sync_ui,
             _watch: watch,
         };
+        // Opening Device Sync starts its discovery and, when the setting says
+        // so, its server: from a task, never in the middle of a draw.
+        if view.service == "device-sync" {
+            view.device_sync_open(cx);
+        }
         view.ensure_qr();
         if !scanned {
             view.scan(cx);
@@ -265,8 +270,24 @@ impl ServicesView {
         let me = cx.entity().downgrade();
         let save = Button::new(t!("Save"), Kind::Primary, move |_, _, cx| {
             let Some(form) = slot.borrow().clone() else { return Ok(()) };
-            let prefs = form.read(cx).values(cx)?;
+            let (prefs, start_windows) = {
+                let form = form.read(cx);
+                (form.values(cx)?, form.start_with_windows())
+            };
             runtime.save_prefs(prefs).map_err(|e| e.to_string())?;
+            // The Windows start-up entry is the one Settings shows: written off this thread (it runs schtasks).
+            if start_windows != rf_win::dialogs::starts_with_windows() {
+                match std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
+                    Ok(exe) => {
+                        std::thread::spawn(move || {
+                            if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, start_windows) {
+                                log::warn!("web share: start with Windows: {e}");
+                            }
+                        });
+                    }
+                    Err(e) => log::warn!("web share: the app's path: {e}"),
+                }
+            }
             let _ = me.update(cx, |v, cx| {
                 v.prefs = v.runtime.prefs();
                 v.error = None;
@@ -1052,7 +1073,7 @@ impl Render for ServicesView {
             "system" => system_page::render(self, &p, cx),
             "azkar" => azkar_page::render(self, &p, window, cx),
             "sync" => sync_page::render(self, &p, cx),
-            "device-sync" => device_sync_page::render(self, &p, cx),
+            "device-sync" => device_sync_page::render(self, &p, window, cx),
             _ => {
                 self.ensure_qr();
                 let body = if self.remote.is_some() { remote_page::render(self, &p, cx) } else { share_page::render(self, &p, cx) };

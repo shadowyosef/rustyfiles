@@ -78,6 +78,8 @@ pub struct Prefs {
     pub max_upload_mb: u32,
     pub thumbnails: bool,
     pub search: bool,
+    /// Start the server by itself when the app starts (with "start with Windows", when the computer starts).
+    pub auto_start: bool,
 }
 
 impl Default for Prefs {
@@ -96,6 +98,7 @@ impl Default for Prefs {
             max_upload_mb: 0,
             thumbnails: true,
             search: true,
+            auto_start: false,
         }
     }
 }
@@ -274,6 +277,23 @@ impl ShareRuntime {
         Ok(())
     }
 
+    /// Starts the server at app start when "start sharing when the computer starts" is on. On a
+    /// thread of its own: binding the port and the discovery must not hold the first window.
+    pub fn start_with_app(&self) {
+        if !self.prefs().auto_start || self.is_running() {
+            return;
+        }
+        let runtime = self.clone();
+        let spawned = std::thread::Builder::new().name("web-share-start".into()).spawn(move || {
+            if let Err(e) = runtime.start() {
+                log::warn!("web share did not start with the app: {e}");
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("web share: its start thread could not be made: {e}");
+        }
+    }
+
     /// Stops it. May wait for an open request: the page calls it off the UI thread.
     pub fn stop(&self) {
         let server = self.lock().server.take();
@@ -378,6 +398,7 @@ mod tests {
         assert_eq!(p.access(), AccessMode::Open);
         assert!(p.permissions().read);
         assert!(!p.permissions().upload, "read-only by default");
+        assert!(!p.auto_start, "sharing starts by hand unless asked for");
     }
 
     #[test]
@@ -408,6 +429,7 @@ mod tests {
             https: true,
             expires_minutes: 5,
             bandwidth_kbps: 100,
+            auto_start: true,
             ..Prefs::default()
         };
         p.save(&dir).unwrap();

@@ -34,6 +34,9 @@ pub struct SettingsForm {
     max_upload: Entity<InputState>,
     thumbnails: bool,
     search: bool,
+    /// Start the server with the app, and the app with Windows (the Run entry the Settings page shows too).
+    auto_start: bool,
+    start_with_windows: bool,
     _pick: Option<Task<()>>,
 }
 
@@ -60,6 +63,8 @@ impl SettingsForm {
             max_upload: input(prefs.max_upload_mb.to_string(), "0".into(), false, cx),
             thumbnails: prefs.thumbnails,
             search: prefs.search,
+            auto_start: prefs.auto_start,
+            start_with_windows: rf_win::dialogs::starts_with_windows(),
             _pick: None,
         }
     }
@@ -101,7 +106,13 @@ impl SettingsForm {
             max_upload_mb: number(&self.max_upload, t!("Largest upload"))?,
             thumbnails: self.thumbnails,
             search: self.search,
+            auto_start: self.auto_start,
         })
+    }
+
+    /// The "start rustyfiles with Windows" switch, applied when the dialog is saved.
+    pub fn start_with_windows(&self) -> bool {
+        self.start_with_windows
     }
 
     fn pick_root(&mut self, cx: &mut Context<Self>) {
@@ -152,6 +163,8 @@ impl Render for SettingsForm {
         let approval = self.approval;
         let thumbnails = self.thumbnails;
         let search = self.search;
+        let auto_start = self.auto_start;
+        let start_with_windows = self.start_with_windows;
         v_flex()
             .gap_3()
             .child(field(
@@ -216,6 +229,19 @@ impl Render for SettingsForm {
             .child(
                 check_row("form-search", search, t!("Search").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
                     this.search = !this.search;
+                    cx.notify();
+                })),
+            )
+            .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary).child(t!("Açılışta")))
+            .child(
+                check_row("form-auto-start", auto_start, t!("rustyfiles açıldığında paylaşımı başlat").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.auto_start = !this.auto_start;
+                    cx.notify();
+                })),
+            )
+            .child(
+                check_row("form-start-windows", start_with_windows, t!("Windows başladığında rustyfiles'ı aç").to_string(), &p).on_click(cx.listener(|this, _, _, cx| {
+                    this.start_with_windows = !this.start_with_windows;
                     cx.notify();
                 })),
             )

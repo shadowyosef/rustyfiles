@@ -10,11 +10,13 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rf_device_sync::{ClipboardText, Entry, Root};
+use rf_device_sync::{ClipboardText, Entry, PeerInfo, Root, TrustedPeer};
 
 use crate::t;
 use crate::theme::{self, Palette};
 
+use super::device_sync_lan::PairingCode;
+use super::device_sync_nearby;
 use super::device_sync_runtime::{self, DeviceSyncRuntime, PairedDevice};
 use super::view::ServicesView;
 use super::widgets;
@@ -28,6 +30,14 @@ pub struct DeviceSyncUi {
     pub pin: String,
     pub peers: Vec<PairedDevice>,
     pub connected: Vec<String>,
+    /// The devices discovery hears and the ones trust remembers.
+    pub nearby: Vec<PeerInfo>,
+    pub trusted: Vec<TrustedPeer>,
+    /// Trusted devices with a connection kept open.
+    pub auto_connected: Vec<String>,
+    /// The code waiting for Approve / Reject, and the dialog opened for it.
+    pub pairing: Option<PairingCode>,
+    pub pairing_dialog: Option<String>,
     /// The device open in the browser (by address).
     pub open: Option<String>,
     pub roots: Vec<Root>,
@@ -49,6 +59,10 @@ impl DeviceSyncUi {
             pin: runtime.pin(),
             peers: runtime.peers(),
             connected: runtime.connected(),
+            nearby: runtime.nearby(),
+            trusted: runtime.trusted(),
+            auto_connected: runtime.auto_connected(),
+            pairing: runtime.pairing(),
             ..Self::default()
         }
     }
@@ -72,13 +86,32 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
     let pin = runtime.pin();
     let peers = runtime.peers();
     let connected = runtime.connected();
+    let nearby = runtime.nearby();
+    let trusted = runtime.trusted();
+    let auto_connected = runtime.auto_connected();
+    let pairing = runtime.pairing();
     // (the history first: reading the clients' rings may queue new texts)
     let history = runtime.clipboard_history();
     let incoming = runtime.take_incoming();
     let event = runtime.take_event();
     let error = runtime.take_error();
+    let lan_changed = runtime.tick_lan();
+    // Trusted devices heard nearby connect by themselves, every five
+    // seconds and off this thread (a connection may wait on the network).
+    if runtime.auto_connect_due() {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async move { runtime.auto_connect() }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(error) = v.device_sync.take_error() {
+                    v.error = Some(error);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
-    let mut changed = false;
+    let mut changed = lan_changed;
     let mut apply: Vec<String> = Vec::new();
     {
         let ui = &mut view.device_sync_ui;
@@ -91,6 +124,14 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
         changed |= set(&mut ui.peers, peers);
         changed |= set(&mut ui.connected, connected);
         changed |= set(&mut ui.history, history);
+        changed |= set(&mut ui.nearby, nearby);
+        changed |= set(&mut ui.trusted, trusted);
+        changed |= set(&mut ui.auto_connected, auto_connected);
+        changed |= set(&mut ui.pairing, pairing);
+        // The next code (or the same one again) opens its dialog again.
+        if ui.pairing.is_none() {
+            ui.pairing_dialog = None;
+        }
         // A device forgotten or disconnected closes the browser on it (but not
         // while it is being opened: connecting is still in flight then).
         if ui.open.as_ref().is_some_and(|open| !ui.loading && !ui.connected.contains(open)) {
@@ -121,7 +162,7 @@ fn set<T: PartialEq + Clone>(slot: &mut T, new: T) -> bool {
     true
 }
 
-pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+pub fn render(view: &mut ServicesView, p: &Palette, window: &mut Window, cx: &mut Context<ServicesView>) -> AnyElement {
     let mut body = v_flex().id("svc-device-sync").flex_1().min_h_0().overflow_y_scroll().px_5().py_4().gap_3();
     body = body.child(header(view, p, cx));
     if let Some(error) = view.error.clone() {
@@ -131,12 +172,35 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
         body = body.child(div().text_xs().text_color(p.text_secondary).child(notice));
     }
     body = body.child(this_device(view, p, cx));
+    body = body.child(device_sync_nearby::nearby(view, p, cx));
+    body = body.child(device_sync_nearby::trusted(view, p, cx));
     body = body.child(devices(view, p, cx));
     if view.device_sync_ui.open.is_some() {
         body = body.child(open_device(view, p, cx));
     }
     body = body.child(clipboard(view, p, cx));
+    open_pairing_dialog(view, window, cx);
     body.into_any_element()
+}
+
+/// A code that arrived from a background thread opens its prompt after this
+/// frame: a dialog is a window change, which a draw must not make in the
+/// middle of drawing.
+fn open_pairing_dialog(view: &mut ServicesView, window: &mut Window, cx: &mut Context<ServicesView>) {
+    let Some(pair) = view.device_sync_ui.pairing.clone().filter(|pair| !pair.code.is_empty()) else {
+        return;
+    };
+    let key = format!("{}:{}", pair.device, pair.code);
+    if view.device_sync_ui.pairing_dialog.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    view.device_sync_ui.pairing_dialog = Some(key);
+    let me = cx.entity().downgrade();
+    window.defer(cx, move |window, cx| {
+        if let Some(me) = me.upgrade() {
+            me.update(cx, |v, cx| v.device_sync_pair_dialog(pair, window, cx));
+        }
+    });
 }
 
 fn header(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
@@ -356,7 +420,7 @@ fn crumb(id: impl Into<ElementId>, label: String, p: &Palette, cx: &mut Context<
         .on_click(cx.listener(move |v, _, _, cx| v.device_sync_go(target.clone(), cx)))
 }
 
-fn card(icon: L, title: String, end: Option<AnyElement>, body: AnyElement, p: &Palette) -> AnyElement {
+pub(super) fn card(icon: L, title: String, end: Option<AnyElement>, body: AnyElement, p: &Palette) -> AnyElement {
     v_flex()
         .rounded(theme::RADIUS)
         .border_1()
