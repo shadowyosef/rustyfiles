@@ -63,6 +63,12 @@ impl ServicesView {
                 v.device_sync_ui.pin = v.device_sync.pin();
                 v.device_sync_ui.address = v.device_sync.address();
             });
+            // Other devices reach the server only through Windows' firewall: ask for its
+            // permission now (the prompt is Windows' own; it cannot be skipped, only asked).
+            #[cfg(windows)]
+            if !rf_elevate::win::is_elevated() {
+                self.request_firewall(cx);
+            }
         }
         cx.notify();
     }
