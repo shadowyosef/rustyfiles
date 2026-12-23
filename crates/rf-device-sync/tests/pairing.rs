@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rf_device_sync::trust::{self, SharedTrust};
-use rf_device_sync::{
-    Client, Event, Peer, Server, ServerHandle, Settings, TrustedPeer,
-};
+use rf_device_sync::{Client, Event, Peer, Server, ServerHandle, Settings, TrustedPeer};
 
 const DEVICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -160,12 +158,24 @@ fn mutual_pairing_with_both_approvals_trusts_each_side_and_keeps_the_client() {
         .into_iter()
         .map(|entry| entry.text)
         .collect();
-    assert!(server_log.iter().any(|line| line.contains("PairAsk received")));
-    assert!(server_log.iter().any(|line| line.contains("PairApprove received")));
+    assert!(
+        server_log
+            .iter()
+            .any(|line| line.contains("PairAsk received"))
+    );
+    assert!(
+        server_log
+            .iter()
+            .any(|line| line.contains("PairApprove received"))
+    );
     assert!(server_log.iter().any(|line| line.contains("Auth ok")));
     let client_log: Vec<String> = client.logs().into_iter().map(|entry| entry.text).collect();
     assert!(client_log.iter().any(|line| line.contains("PairAsk sent")));
-    assert!(client_log.iter().any(|line| line.contains("PairApprove received")));
+    assert!(
+        client_log
+            .iter()
+            .any(|line| line.contains("PairApprove received"))
+    );
 }
 
 #[test]
@@ -323,7 +333,13 @@ fn the_pairing_switch_applies_while_the_server_runs() {
         client.pair_mutual(DEVICE, &trust, |_| true)
     });
     server.wait_event(|event| {
-        matches!(event, Event::PairingAsk { approval_off: true, .. })
+        matches!(
+            event,
+            Event::PairingAsk {
+                approval_off: true,
+                ..
+            }
+        )
     });
     assert!(server.handle.answer_pairing(DEVICE, true));
     assert!(thread.join().unwrap().is_ok());

@@ -10,7 +10,7 @@ use crate::logs;
 use crate::pairing;
 use crate::proto::{self, Message, Peer};
 use crate::server::Event;
-use crate::session::{reply, Shared};
+use crate::session::{Shared, reply};
 use crate::trust::{self, TrustedPeer};
 
 /// The mutual-code pairing conversation once an ask arrived: the user's
@@ -93,11 +93,19 @@ pub(crate) fn pair(
         // The ask said the switch was off and the user approved anyway:
         // that is their consent to turn it on for this pairing.
         shared.pairing_enabled.store(true, Ordering::SeqCst);
-        logs::push(&shared.logs, &label, "pairing switch turned on by the approval");
+        logs::push(
+            &shared.logs,
+            &label,
+            "pairing switch turned on by the approval",
+        );
     }
     let own_token = trust::own_token(&shared.trust);
     if own_token.is_empty() {
-        logs::push(&shared.logs, &label, "PairAsk refused: this device has no token");
+        logs::push(
+            &shared.logs,
+            &label,
+            "PairAsk refused: this device has no token",
+        );
         reply(
             out,
             &Message::PairRejected {
@@ -124,7 +132,11 @@ pub(crate) fn pair(
             fingerprint: their_fingerprint,
         }) => {
             if their_device != device {
-                logs::push(&shared.logs, &label, "PairApprove refused: the device changed");
+                logs::push(
+                    &shared.logs,
+                    &label,
+                    "PairApprove refused: the device changed",
+                );
                 reply(
                     out,
                     &Message::Error {
@@ -141,7 +153,11 @@ pub(crate) fn pair(
             }
         }
         Some(Message::PairRejected { reason }) => {
-            logs::push(&shared.logs, &label, format!("PairRejected received: {reason}"));
+            logs::push(
+                &shared.logs,
+                &label,
+                format!("PairRejected received: {reason}"),
+            );
             return Ok(None);
         }
         Some(other) => {
@@ -171,7 +187,10 @@ pub(crate) fn pair(
     logs::push(
         &shared.logs,
         &label,
-        format!("PairApprove received: {} trusted, token saved", trusted.device),
+        format!(
+            "PairApprove received: {} trusted, token saved",
+            trusted.device
+        ),
     );
     // The ask carried this device's id, so its info now has a name.
     shared.peers.remember(&trusted.device, &peer.info);

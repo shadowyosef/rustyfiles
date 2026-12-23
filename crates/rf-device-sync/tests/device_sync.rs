@@ -264,9 +264,16 @@ fn clipboard_arrives_marked_in_both_directions() {
 
     // Server -> client, through the broadcast to paired connections.
     assert_eq!(fixture.handle.send_clipboard("from the server"), 1);
+    // A push that arrives between requests is read with the next reply and
+    // queued, so the app's timer can take it without blocking on the socket.
+    client.roots().unwrap();
     assert_eq!(
-        client.recv_clipboard().unwrap(),
-        ClipboardText::new("from the server", false)
+        client.take_clipboard(),
+        vec![ClipboardText::new("from the server", false)]
+    );
+    assert!(
+        client.take_clipboard().is_empty(),
+        "each text is taken once"
     );
     assert_eq!(fixture.handle.send_clipboard_marked("one-time", true), 1);
     let item = client.recv_clipboard().unwrap();
@@ -341,6 +348,27 @@ fn clipboard_is_refused_when_disallowed() {
             .iter()
             .all(|event| !matches!(event, Event::Error { .. }))
     );
+}
+
+#[test]
+fn the_running_switches_apply_at_once() {
+    let fixture = Fixture::start(false, false, "121212");
+    let mut client = fixture.paired("121212");
+    assert!(!fixture.handle.allow_clipboard());
+    assert!(client.send_clipboard("no").is_err());
+
+    fixture.handle.set_allow_clipboard(true);
+    assert!(fixture.handle.allow_clipboard());
+    client.send_clipboard("yes").unwrap();
+    assert_eq!(fixture.clips(), [ClipboardText::new("yes", false)]);
+
+    let local = fixture._dir.path().join("live.txt");
+    fs::write(&local, b"live").unwrap();
+    assert!(client.write_file("shared/live.txt", &local).is_err());
+    fixture.handle.set_allow_write(true);
+    assert!(fixture.handle.allow_write());
+    client.write_file("shared/live.txt", &local).unwrap();
+    assert_eq!(fs::read(fixture.root.join("live.txt")).unwrap(), b"live");
 }
 
 #[test]

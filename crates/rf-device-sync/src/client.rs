@@ -57,12 +57,15 @@ impl Client {
         let local = peer;
         let logs = logs::shared();
         logs::push(&logs, &addr, "connected: Hello sent");
-        proto::send(&mut out, &Message::Hello(local.clone()))
-            .map_err(|error| error.to_string())?;
+        proto::send(&mut out, &Message::Hello(local.clone())).map_err(|error| error.to_string())?;
         let peer = match proto::recv(&mut input).map_err(|error| error.to_string())? {
             Some(Message::Hello(peer)) => peer,
             Some(other) => {
-                logs::push(&logs, &addr, format!("unexpected greeting: {}", other.kind()));
+                logs::push(
+                    &logs,
+                    &addr,
+                    format!("unexpected greeting: {}", other.kind()),
+                );
                 return Err(format!("unexpected greeting: {}", other.kind()));
             }
             None => {
@@ -115,6 +118,14 @@ impl Client {
     /// The clipboard texts received so far, newest first.
     pub fn clipboard_history(&self) -> Vec<ClipboardText> {
         history::items(&self.history)
+    }
+
+    /// Takes the clipboard texts queued by the replies so far, in arrival
+    /// order, without blocking: the app drains them on its timer instead of
+    /// waiting on the socket. A text that arrives on an idle connection is
+    /// read with the next request (or [`recv_clipboard`](Self::recv_clipboard)).
+    pub fn take_clipboard(&mut self) -> Vec<ClipboardText> {
+        self.clipboard.drain(..).collect()
     }
 
     /// Pairs with the PIN the other device shows, and keeps the token.
@@ -415,7 +426,11 @@ impl Client {
                     module,
                     kind,
                     payload,
-                } => self.modules.push_back(ModuleState { module, kind, payload }),
+                } => self.modules.push_back(ModuleState {
+                    module,
+                    kind,
+                    payload,
+                }),
                 Message::Clipboard { text, sensitive } => {
                     self.keep(ClipboardText { text, sensitive });
                 }
@@ -447,8 +462,16 @@ impl Client {
                     history::push(&self.history, item.clone());
                     clips.push(item);
                 }
-                Message::ModuleSync { module, kind, payload } => {
-                    self.modules.push_back(ModuleState { module, kind, payload });
+                Message::ModuleSync {
+                    module,
+                    kind,
+                    payload,
+                } => {
+                    self.modules.push_back(ModuleState {
+                        module,
+                        kind,
+                        payload,
+                    });
                 }
                 other => rest.push_back(other),
             }
@@ -460,12 +483,17 @@ impl Client {
     /// Fills `pending` with the complete lines already received; a line that
     /// is not all there yet stays in the reader for the next read.
     fn read_ready(&mut self) -> Result<(), String> {
-        self.input.get_ref().set_nonblocking(true).map_err(|error| error.to_string())?;
+        self.input
+            .get_ref()
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
         let result = loop {
             match self.input.fill_buf() {
-                Ok(buffer) if buffer.is_empty() => break Ok(()),
+                Ok([]) => break Ok(()),
                 Ok(buffer) => {
-                    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else { break Ok(()) };
+                    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else {
+                        break Ok(());
+                    };
                     let line = buffer[..end].to_vec();
                     self.input.consume(end + 1);
                     match serde_json::from_slice::<Message>(&line) {
@@ -540,7 +568,11 @@ impl Client {
                     module,
                     kind,
                     payload,
-                } => self.modules.push_back(ModuleState { module, kind, payload }),
+                } => self.modules.push_back(ModuleState {
+                    module,
+                    kind,
+                    payload,
+                }),
                 other => return Ok(other),
             }
         }

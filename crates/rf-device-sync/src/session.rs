@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::io::BufReader;
 use std::net::TcpStream;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::auth::{self, PinGuard};
@@ -30,8 +30,10 @@ pub(crate) struct Shared {
     pub fingerprint: String,
     pub pin: String,
     pub roots: Vec<SharedRoot>,
-    pub allow_write: bool,
-    pub allow_clipboard: bool,
+    /// Atomic so the app's switches apply to a running server (a file write
+    /// or clipboard text already in flight still finishes).
+    pub allow_write: AtomicBool,
+    pub allow_clipboard: AtomicBool,
     /// May a device pair by comparing a code on both screens? Atomic so the
     /// app's switch applies to a running server without a restart.
     pub pairing_enabled: AtomicBool,
@@ -251,7 +253,9 @@ fn converse(
                         &peer_label(&peer, addr),
                         format!(
                             "Auth ok: {}",
-                            authenticated_device.as_deref().unwrap_or("a token of this run")
+                            authenticated_device
+                                .as_deref()
+                                .unwrap_or("a token of this run")
                         ),
                     );
                 } else {
@@ -367,7 +371,7 @@ fn converse(
             Message::Clipboard { text, sensitive } => {
                 if !authorized {
                     deny(out)?;
-                } else if !shared.allow_clipboard {
+                } else if !shared.allow_clipboard.load(Ordering::SeqCst) {
                     // Answered with an Error rather than silently dropped, so
                     // the sender can tell the user the other side has it off.
                     reply(

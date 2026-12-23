@@ -223,10 +223,15 @@ mod tests {
     #[test]
     fn the_device_info_is_not_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = Settings::default();
-        settings.info = crate::proto::DeviceInfo::basic("laptop", "windows");
+        let settings = Settings {
+            info: crate::proto::DeviceInfo::basic("laptop", "windows"),
+            ..Settings::default()
+        };
         settings.save(dir.path()).unwrap();
-        assert_eq!(Settings::load(dir.path()).unwrap().info, crate::proto::DeviceInfo::default());
+        assert_eq!(
+            Settings::load(dir.path()).unwrap().info,
+            crate::proto::DeviceInfo::default()
+        );
     }
 
     #[test]

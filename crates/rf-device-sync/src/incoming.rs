@@ -20,7 +20,10 @@ pub(crate) fn receive_write(
 ) -> Result<(), String> {
     let mut error: Option<String> = None;
     let mut file = None;
-    if !shared.allow_write {
+    if !shared
+        .allow_write
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         error = Some("writing is not allowed on this device".to_string());
     } else {
         match crate::paths::resolve_create(&shared.roots, &path) {

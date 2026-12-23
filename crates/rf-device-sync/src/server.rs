@@ -138,6 +138,27 @@ impl ServerHandle {
         self.shared.pairing_enabled.load(Ordering::SeqCst)
     }
 
+    /// Turns writing into the shared folders on or off while running: the
+    /// app's switch. The greeting already sent keeps what it said.
+    pub fn set_allow_write(&self, allowed: bool) {
+        self.shared.allow_write.store(allowed, Ordering::SeqCst);
+    }
+
+    /// Whether a paired device may write into the shared folders right now.
+    pub fn allow_write(&self) -> bool {
+        self.shared.allow_write.load(Ordering::SeqCst)
+    }
+
+    /// Turns clipboard exchange on or off while running: the app's switch.
+    pub fn set_allow_clipboard(&self, allowed: bool) {
+        self.shared.allow_clipboard.store(allowed, Ordering::SeqCst);
+    }
+
+    /// Whether a paired device may exchange clipboard text right now.
+    pub fn allow_clipboard(&self) -> bool {
+        self.shared.allow_clipboard.load(Ordering::SeqCst)
+    }
+
     /// The user's answer to a `PairingAsk`; false when there is no such ask
     /// (already answered or timed out).
     pub fn answer_pairing(&self, device: &str, approve: bool) -> bool {
@@ -289,8 +310,8 @@ impl Server {
             fingerprint,
             pin: pin.clone(),
             roots: paths::shared_roots(&settings.roots),
-            allow_write: settings.allow_write,
-            allow_clipboard: settings.allow_clipboard,
+            allow_write: AtomicBool::new(settings.allow_write),
+            allow_clipboard: AtomicBool::new(settings.allow_clipboard),
             pairing_enabled: AtomicBool::new(settings.pairing_enabled),
             // Only tokens issued by a PIN pairing in this run: a trusted
             // device's token is checked against the trust store itself.
