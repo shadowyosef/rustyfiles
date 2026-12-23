@@ -5,13 +5,14 @@
 use std::collections::HashSet;
 use std::io::BufReader;
 use std::net::TcpStream;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::auth::{self, PinGuard};
 use crate::files;
 use crate::history::{self, SharedHistory};
 use crate::incoming;
+use crate::logs::{self, SharedLog};
 use crate::modules::{self, SharedModules};
 use crate::pairing::{self, PendingPairings};
 use crate::paths::SharedRoot;
@@ -29,8 +30,9 @@ pub(crate) struct Shared {
     pub roots: Vec<SharedRoot>,
     pub allow_write: bool,
     pub allow_clipboard: bool,
-    /// May a device pair by comparing a code on both screens?
-    pub pairing_enabled: bool,
+    /// May a device pair by comparing a code on both screens? Atomic so the
+    /// app's switch applies to a running server without a restart.
+    pub pairing_enabled: AtomicBool,
     /// Tokens issued by a PIN pairing on this run (trusted devices are
     /// checked against `trust` directly).
     pub tokens: Mutex<HashSet<String>>,
@@ -43,6 +45,8 @@ pub(crate) struct Shared {
     pub history: SharedHistory,
     pub modules: SharedModules,
     pub guard: Mutex<PinGuard>,
+    /// What this server did: connects, pairing messages, approvals, tokens.
+    pub logs: SharedLog,
     pub stop: Arc<AtomicBool>,
     pub on_event: EventHandler,
     pub on_clipboard: ClipboardHandler,
@@ -55,6 +59,7 @@ pub(crate) fn serve(shared: Arc<Shared>, stream: TcpStream) -> Result<(), String
         .peer_addr()
         .map(|addr| addr.ip().to_string())
         .unwrap_or_default();
+    logs::push(&shared.logs, &addr, "connection opened");
     let read = stream.try_clone().map_err(|error| error.to_string())?;
     let out = Arc::new(Mutex::new(stream));
     let mut input = BufReader::new(read);
@@ -65,6 +70,10 @@ pub(crate) fn serve(shared: Arc<Shared>, stream: TcpStream) -> Result<(), String
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .retain(|writer| !Arc::ptr_eq(writer, &out));
+    match &result {
+        Ok(()) => logs::push(&shared.logs, &addr, "connection closed"),
+        Err(error) => logs::push(&shared.logs, &addr, format!("connection failed: {error}")),
+    }
     result
 }
 
@@ -85,8 +94,20 @@ fn converse(
             return Ok(());
         };
         match message {
-            Message::Hello(hello) => peer = Some(hello),
+            Message::Hello(hello) => {
+                logs::push(
+                    &shared.logs,
+                    &format!("{} ({addr})", hello.name),
+                    format!("Hello received: {} {}", hello.platform, hello.version),
+                );
+                peer = Some(hello);
+            }
             Message::PairRequest { pin } => {
+                logs::push(
+                    &shared.logs,
+                    &peer_label(&peer, addr),
+                    "PairRequest received (PIN)",
+                );
                 let Some(hello) = peer.clone() else {
                     reply(
                         out,
@@ -103,6 +124,11 @@ fn converse(
                     .wait(addr);
                 if let Some(seconds) = wait {
                     let reason = format!("too many attempts, wait {seconds}s");
+                    logs::push(
+                        &shared.logs,
+                        &peer_label(&peer, addr),
+                        format!("PIN refused: {reason}"),
+                    );
                     (shared.on_event)(Event::PairRejected {
                         addr: addr.to_string(),
                         reason: reason.clone(),
@@ -125,6 +151,11 @@ fn converse(
                     } else {
                         format!("wrong PIN, wait {seconds}s")
                     };
+                    logs::push(
+                        &shared.logs,
+                        &peer_label(&peer, addr),
+                        format!("PIN refused: {reason}"),
+                    );
                     (shared.on_event)(Event::PairRejected {
                         addr: addr.to_string(),
                         reason: reason.clone(),
@@ -151,6 +182,11 @@ fn converse(
                     .insert(token.clone());
                 authorized = true;
                 register_writer(shared, out);
+                logs::push(
+                    &shared.logs,
+                    &peer_label(&peer, addr),
+                    "PIN accepted: token issued and saved",
+                );
                 (shared.on_event)(Event::Paired {
                     peer: hello,
                     addr: addr.to_string(),
@@ -200,9 +236,22 @@ fn converse(
                     authenticated_device =
                         trust::by_token(&shared.trust, &token).map(|trusted| trusted.device);
                     register_writer(shared, out);
+                    logs::push(
+                        &shared.logs,
+                        &peer_label(&peer, addr),
+                        format!(
+                            "Auth ok: {}",
+                            authenticated_device.as_deref().unwrap_or("a token of this run")
+                        ),
+                    );
                 } else {
                     // A bad token closes the connection: nothing after it can
                     // be trusted, and closing keeps the client's stream clean.
+                    logs::push(
+                        &shared.logs,
+                        &peer_label(&peer, addr),
+                        "Auth refused: unknown token",
+                    );
                     reply(
                         out,
                         &Message::Error {
@@ -213,6 +262,11 @@ fn converse(
                 }
             }
             Message::Unpair { device } => {
+                logs::push(
+                    &shared.logs,
+                    &peer_label(&peer, addr),
+                    format!("Unpair received for {device}"),
+                );
                 if !authorized {
                     deny(out)?;
                     continue;
@@ -231,6 +285,11 @@ fn converse(
                 match trust::remove(&shared.trust, &device) {
                     Ok(removed) => {
                         if let Some(removed) = &removed {
+                            logs::push(
+                                &shared.logs,
+                                &peer_label(&peer, addr),
+                                format!("Unpaired: {} forgotten", removed.device),
+                            );
                             (shared.on_event)(Event::Unpaired {
                                 device: device.clone(),
                                 name: removed.name.clone(),
@@ -349,6 +408,10 @@ fn converse(
 /// The mutual-code pairing conversation once an ask arrived: the user's
 /// answer, our token, then the peer's. A pair only counts when both sides
 /// approved; a refusal leaves nothing behind.
+///
+/// When this device's pairing switch is off the ask is still shown, marked
+/// `approval_off`: the user's approval is the one clear step that turns the
+/// switch on for this pairing (the app may also turn it on itself).
 #[allow(clippy::too_many_arguments)]
 fn mutual_pair(
     shared: &Arc<Shared>,
@@ -360,17 +423,22 @@ fn mutual_pair(
     device: String,
     fingerprint: String,
 ) -> Result<Option<TrustedPeer>, String> {
-    // The switch is this device's protection: off means the PIN flow only.
-    if !shared.pairing_enabled {
-        reply(
-            out,
-            &Message::PairRejected {
-                reason: "mutual pairing is off on this device".into(),
-            },
-        )?;
-        return Ok(None);
-    }
+    let label = format!("{} ({addr})", peer.name);
+    let approval_off = !shared.pairing_enabled.load(Ordering::SeqCst);
+    logs::push(
+        &shared.logs,
+        &label,
+        format!(
+            "PairAsk received from {device} (code {code}){}",
+            if approval_off {
+                ", pairing switch is off"
+            } else {
+                ""
+            }
+        ),
+    );
     if !pairing::code_ok(&code) || device.is_empty() {
+        logs::push(&shared.logs, &label, "PairAsk refused: invalid ask");
         reply(
             out,
             &Message::PairRejected {
@@ -392,7 +460,9 @@ fn mutual_pair(
         code,
         device: device.clone(),
         fingerprint: fingerprint.clone(),
+        approval_off,
     });
+    logs::push(&shared.logs, &label, "PairingAsk shown to the user");
     // The app answers from another thread; this one waits, but not forever.
     let approved = receiver.recv_timeout(pairing::TIMEOUT).unwrap_or(false);
     shared
@@ -401,6 +471,7 @@ fn mutual_pair(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .close(&device);
     if !approved {
+        logs::push(&shared.logs, &label, "the user rejected or did not answer");
         reply(
             out,
             &Message::PairRejected {
@@ -409,8 +480,16 @@ fn mutual_pair(
         )?;
         return Ok(None);
     }
+    logs::push(&shared.logs, &label, "the user approved");
+    if approval_off {
+        // The ask said the switch was off and the user approved anyway:
+        // that is their consent to turn it on for this pairing.
+        shared.pairing_enabled.store(true, Ordering::SeqCst);
+        logs::push(&shared.logs, &label, "pairing switch turned on by the approval");
+    }
     let own_token = trust::own_token(&shared.trust);
     if own_token.is_empty() {
+        logs::push(&shared.logs, &label, "PairAsk refused: this device has no token");
         reply(
             out,
             &Message::PairRejected {
@@ -427,8 +506,9 @@ fn mutual_pair(
             fingerprint: shared.fingerprint.clone(),
         },
     )?;
-    // The initiator approves before it asks, so its approval is already on
-    // the way; this read finishes the same exchange.
+    logs::push(&shared.logs, &label, "PairApprove sent");
+    // The initiator's ask and answer travel on the same connection; this
+    // read finishes the exchange.
     let trusted = match proto::recv(input).map_err(|error| error.to_string())? {
         Some(Message::PairApprove {
             token,
@@ -436,6 +516,7 @@ fn mutual_pair(
             fingerprint: their_fingerprint,
         }) => {
             if their_device != device {
+                logs::push(&shared.logs, &label, "PairApprove refused: the device changed");
                 reply(
                     out,
                     &Message::Error {
@@ -451,8 +532,16 @@ fn mutual_pair(
                 fingerprint: their_fingerprint,
             }
         }
-        Some(Message::PairRejected { .. }) => return Ok(None),
+        Some(Message::PairRejected { reason }) => {
+            logs::push(&shared.logs, &label, format!("PairRejected received: {reason}"));
+            return Ok(None);
+        }
         Some(other) => {
+            logs::push(
+                &shared.logs,
+                &label,
+                format!("unexpected {} while pairing", other.kind()),
+            );
             reply(
                 out,
                 &Message::Error {
@@ -461,17 +550,35 @@ fn mutual_pair(
             )?;
             return Ok(None);
         }
-        None => return Ok(None),
+        None => {
+            logs::push(&shared.logs, &label, "the connection ended while pairing");
+            return Ok(None);
+        }
     };
     if let Err(message) = trust::save(&shared.trust, trusted.clone()) {
+        logs::push(&shared.logs, &label, format!("trust not saved: {message}"));
         reply(out, &Message::Error { message })?;
         return Ok(None);
     }
+    logs::push(
+        &shared.logs,
+        &label,
+        format!("PairApprove received: {} trusted, token saved", trusted.device),
+    );
     (shared.on_event)(Event::Paired {
         peer,
         addr: addr.to_string(),
     });
     Ok(Some(trusted))
+}
+
+/// The peer as a log line names it: its name and the address after `Hello`,
+/// the address alone before.
+fn peer_label(peer: &Option<Peer>, addr: &str) -> String {
+    match peer {
+        Some(peer) => format!("{} ({addr})", peer.name),
+        None => addr.to_string(),
+    }
 }
 
 fn register_writer(shared: &Shared, out: &Arc<Mutex<TcpStream>>) {

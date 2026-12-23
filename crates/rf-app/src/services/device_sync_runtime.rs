@@ -104,17 +104,44 @@ impl DeviceSyncRuntime {
         self.inner().settings.clone()
     }
 
-    /// Saves `device-sync.toml`; a running server keeps the settings it started with.
+    /// Saves `device-sync.toml`; a running server keeps the settings it
+    /// started with, except the pairing switch, which applies at once.
     pub fn save_settings(&self, settings: Settings) -> Result<(), String> {
         settings.save(&data_dir())?;
         let mut inner = self.inner();
         inner.port = settings.port;
+        if let Some(server) = &inner.server {
+            server.set_pairing_enabled(settings.pairing_enabled);
+        }
         inner.settings = settings;
         Ok(())
     }
 
     pub fn is_running(&self) -> bool {
         self.inner().server.is_some()
+    }
+
+    /// Whether mutual-code pairing is on right now: the running server's
+    /// live switch, else the saved setting.
+    pub fn pairing_enabled(&self) -> bool {
+        let inner = self.inner();
+        match &inner.server {
+            Some(server) => server.pairing_enabled(),
+            None => inner.settings.pairing_enabled,
+        }
+    }
+
+    /// Turns mutual-code pairing on or off: saved, and applied to the
+    /// running server at once (no restart needed).
+    pub fn set_pairing_enabled(&self, enabled: bool) -> Result<(), String> {
+        let mut settings = self.settings();
+        settings.pairing_enabled = enabled;
+        self.save_settings(settings)?;
+        log::info!(
+            "device sync: pairing switch {}",
+            if enabled { "on" } else { "off" }
+        );
+        Ok(())
     }
 
     /// The address another device types: `ip:port`. The engine's `url()` says
@@ -192,6 +219,11 @@ impl DeviceSyncRuntime {
         inner.starting = false;
         match result {
             Ok(Some(server)) => {
+                log::info!(
+                    "device sync server started on port {} (mutual pairing {})",
+                    server.port(),
+                    if server.pairing_enabled() { "on" } else { "off" }
+                );
                 inner.pin = server.pin().to_string();
                 inner.port = server.port();
                 inner.server = Some(server);
@@ -200,6 +232,7 @@ impl DeviceSyncRuntime {
             }
             Ok(None) => Ok(false),
             Err(error) => {
+                log::warn!("device sync server did not start: {error}");
                 inner.error = Some(error.clone());
                 Err(error)
             }
@@ -229,6 +262,7 @@ impl DeviceSyncRuntime {
             inner.server.take()
         };
         if let Some(mut server) = server {
+            log::info!("device sync server stopping");
             server.stop();
         }
     }
@@ -310,16 +344,45 @@ impl DeviceSyncRuntime {
     }
 
     /// Pairs with a nearby device by the code both screens show; blocking.
+    ///
+    /// On success the device is also kept in `peers.toml` (with this device's
+    /// own token, which the other side now trusts), so the browser and a later
+    /// run still reach it.
     pub fn pair_nearby(&self, device: &str) -> Result<TrustedPeer, String> {
         let mut settings = self.settings();
         let local = settings.ensure_device()?;
-        self.lan.pair(device, &local, &settings.name).map_err(|error| {
+        let address = self
+            .lan
+            .nearby()
+            .iter()
+            .find(|info| info.device == device)
+            .map(|info| info.socket_addr().to_string());
+        let trusted = self.lan.pair(device, &local, &settings.name).map_err(|error| {
             if error == "the user rejected" {
                 t!("Pairing rejected").to_string()
             } else {
                 error
             }
-        })
+        })?;
+        if let Some(address) = address {
+            let own = rf_device_sync::trust::own_token(&self.lan.trust());
+            let peers = {
+                let mut inner = self.inner();
+                inner.peers.retain(|saved| saved.address != address);
+                inner.peers.push(PairedDevice {
+                    name: trusted.name.clone(),
+                    address,
+                    token: own,
+                });
+                inner.peers.clone()
+            };
+            // The pairing itself succeeded: a file error is worth a log, not
+            // an error that hides it.
+            if let Err(error) = save_peers(&data_dir(), &peers) {
+                log::warn!("device sync peers: {error}");
+            }
+        }
+        Ok(trusted)
     }
 
     /// Forgets a trusted device here and on the other side; blocking.
@@ -478,8 +541,9 @@ fn merge_history(history: &mut Vec<ClipboardText>, item: ClipboardText) -> bool 
     true
 }
 
-/// The server's events, kept for the page (and the error line).
+/// The server's events, kept for the page (and the error line), and logged.
 fn on_event(shared: &Arc<Mutex<Inner>>, lan: &DeviceSyncLan, event: Event) {
+    log::info!("device sync event: {event:?}");
     let mut forgotten = None;
     let mut paired = false;
     {
@@ -492,9 +556,17 @@ fn on_event(shared: &Arc<Mutex<Inner>>, lan: &DeviceSyncLan, event: Event) {
             Event::PairingRequest { peer, addr } => {
                 inner.event = Some(format!("{} {} ({addr})", t!("Pairing request from"), peer.name));
             }
-            Event::PairingAsk { peer, code, device, .. } => {
-                // The page shows the code and answers with `answer_pairing`.
-                inner.pairing_ask = Some(PairingCode { device, name: peer.name, code, we_asked: false });
+            Event::PairingAsk { peer, code, device, approval_off, .. } => {
+                // The page shows the code and answers with `answer_pairing`;
+                // an ask that came in while the switch was off says so, and
+                // its approval turns the switch on.
+                inner.pairing_ask = Some(PairingCode {
+                    device,
+                    name: peer.name,
+                    code,
+                    we_asked: false,
+                    approval_off,
+                });
             }
             Event::Paired { peer, addr } => {
                 inner.pairing_ask = None;

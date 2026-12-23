@@ -16,6 +16,7 @@
 pub mod autoconnect;
 pub mod client;
 pub mod discovery;
+pub mod logs;
 pub mod proto;
 pub mod server;
 pub mod settings;
@@ -33,6 +34,7 @@ mod session;
 
 pub use client::Client;
 pub use discovery::{Beacon, Discovery, PeerInfo};
+pub use logs::LogEntry;
 pub use proto::{ClipboardText, Entry, Message, ModuleState, Peer, Root};
 pub use server::{Event, ModuleSyncHandler, Server, ServerHandle};
 pub use settings::Settings;

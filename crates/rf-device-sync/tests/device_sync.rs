@@ -290,6 +290,20 @@ fn clipboard_is_refused_when_disallowed() {
 }
 
 #[test]
+fn a_closed_port_is_refused_at_once() {
+    // A port that was bound and freed: nothing listens there any more.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let started = std::time::Instant::now();
+    assert!(Client::connect(("127.0.0.1", port), Peer::local("x")).is_err());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(7),
+        "the bounded attempts end quickly, not at the OS's ~20 s"
+    );
+}
+
+#[test]
 fn the_server_starts_with_the_app_unless_stopped() {
     use rf_device_sync::trust;
 

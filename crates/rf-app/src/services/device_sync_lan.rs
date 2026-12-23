@@ -39,6 +39,9 @@ pub struct PairingCode {
     /// True when this device started the pairing (its dialog approves
     /// first); false when the other device asked.
     pub we_asked: bool,
+    /// True when the ask came in while this device's pairing switch was off:
+    /// approving it turns the switch on for the pairing.
+    pub approval_off: bool,
 }
 
 struct Inner {
@@ -183,7 +186,9 @@ impl DeviceSyncLan {
     /// (already answered or given up).
     pub fn answer_pairing(&self, approve: bool) -> bool {
         let sender = lock(&self.inner).answer.take();
-        sender.is_some_and(|sender| sender.send(approve).is_ok())
+        let answered = sender.is_some_and(|sender| sender.send(approve).is_ok());
+        log::info!("device sync: pairing answer approve={approve} delivered={answered}");
+        answered
     }
 
     /// Pairs with a nearby device by the code both screens show, keeping the
@@ -202,6 +207,7 @@ impl DeviceSyncLan {
         };
         let trust = self.trust();
         let (sender, answer) = mpsc::channel::<bool>();
+        log::info!("device sync: pairing with nearby {device} at {addr}");
         {
             let mut inner = lock(&self.inner);
             inner.pairing = Some(PairingCode {
@@ -209,11 +215,13 @@ impl DeviceSyncLan {
                 name,
                 code: String::new(),
                 we_asked: true,
+                approval_off: false,
             });
             inner.answer = Some(sender);
         }
         let result = Client::connect(addr, Peer::local(local_name)).and_then(|mut client| {
             let trusted = client.pair_mutual(local_device, &trust, |code| {
+                log::info!("device sync: pairing code {code} made; waiting for the user");
                 {
                     let mut inner = lock(&self.inner);
                     if let Some(pairing) = inner.pairing.as_mut() {
@@ -222,7 +230,9 @@ impl DeviceSyncLan {
                 }
                 // The page shows the code and answers; a dialog put away
                 // without one gives up instead of waiting forever.
-                answer.recv_timeout(APPROVAL_TIMEOUT).unwrap_or(false)
+                let approved = answer.recv_timeout(APPROVAL_TIMEOUT).unwrap_or(false);
+                log::info!("device sync: the user approved={approved}");
+                approved
             })?;
             Ok((trusted, client))
         });
@@ -231,6 +241,7 @@ impl DeviceSyncLan {
         inner.answer = None;
         match result {
             Ok((trusted, client)) => {
+                log::info!("device sync: paired with {}", trusted.device);
                 inner.clients.insert(trusted.device.clone(), client);
                 inner.connected.insert(trusted.device.clone());
                 let list = trusted_now(&inner.trust);
@@ -239,7 +250,10 @@ impl DeviceSyncLan {
                 }
                 Ok(trusted)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                log::warn!("device sync: pairing with {device} failed: {error}");
+                Err(error)
+            }
         }
     }
 
@@ -278,6 +292,7 @@ impl DeviceSyncLan {
                 for attempt in attempts {
                     match attempt {
                         Attempt::Connected { peer, client } => {
+                            log::info!("device sync: auto-connected to {}", peer.device);
                             inner.connected.insert(peer.device.clone());
                             inner.clients.insert(peer.device, *client);
                         }
@@ -371,6 +386,7 @@ mod tests {
                 name: "phone".into(),
                 code: "123456".into(),
                 we_asked: true,
+                approval_off: false,
             });
             inner.answer = Some(sender);
         }

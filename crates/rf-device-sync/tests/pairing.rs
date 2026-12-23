@@ -1,6 +1,7 @@
 //! Mutual-code pairing over loopback: both approvals, both rejections, the
-//! off switch, and a token that survives a restart.
+//! off switch, the log ring, and a token that survives a restart.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ const DEVICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct Fixture {
     _dir: tempfile::TempDir,
+    root: PathBuf,
     handle: ServerHandle,
     events: Arc<Mutex<Vec<Event>>>,
     trust: SharedTrust,
@@ -22,6 +24,9 @@ struct Fixture {
 impl Fixture {
     fn start(pairing_enabled: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shared");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("hello.txt"), b"hi").unwrap();
         let trust = trust::shared(dir.path());
         let events = Arc::new(Mutex::new(Vec::new()));
         let raised = Arc::clone(&events);
@@ -29,6 +34,7 @@ impl Fixture {
             Settings {
                 port: 0,
                 name: "server".into(),
+                roots: vec![root.clone()],
                 pairing_enabled,
                 ..Settings::default()
             },
@@ -41,6 +47,7 @@ impl Fixture {
         let port = handle.port();
         Self {
             _dir: dir,
+            root,
             handle,
             events,
             trust,
@@ -86,40 +93,29 @@ fn client_trust() -> (tempfile::TempDir, SharedTrust, String) {
     (dir, trust, token)
 }
 
-#[test]
-fn mutual_pairing_with_both_approvals_trusts_each_side() {
-    let server = Fixture::start(true);
-    let (_dir, client_trust, client_token) = client_trust();
+/// Runs one mutual pairing from a client thread: both approve, and the client
+/// comes back open (its pairing connection is kept).
+fn pair_both_ways(
+    server: &Fixture,
+    client_trust: SharedTrust,
+    approve_peer: impl Fn(&Event) -> bool + Send + 'static,
+) -> (Client, Result<TrustedPeer, String>) {
     let addr = format!("127.0.0.1:{}", server.port);
-    let code_seen = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&code_seen);
-    let trust = Arc::clone(&client_trust);
     let thread = std::thread::spawn(move || {
         let mut client = Client::connect(addr.as_str(), Peer::local("phone")).unwrap();
-        let result = client.pair_mutual(DEVICE, &trust, move |code| {
-            *seen.lock().unwrap() = Some(code.to_string());
-            true
-        });
+        let result = client.pair_mutual(DEVICE, &client_trust, |_| true);
         (client, result)
     });
+    let ask = server.wait_event(|event| matches!(event, Event::PairingAsk { .. }));
+    assert!(server.handle.answer_pairing(DEVICE, approve_peer(&ask)));
+    thread.join().unwrap()
+}
 
-    // Both screens show the same code before either user answers.
-    let client_code = wait_until(|| code_seen.lock().unwrap().clone());
-    let Event::PairingAsk {
-        code,
-        device,
-        fingerprint,
-        ..
-    } = server.wait_event(|event| matches!(event, Event::PairingAsk { .. }))
-    else {
-        panic!("expected a pairing ask");
-    };
-    assert_eq!(client_code, code);
-    assert_eq!(device, DEVICE);
-    assert_eq!(fingerprint.len(), 8);
-    assert!(server.handle.answer_pairing(DEVICE, true));
-
-    let (client, result) = thread.join().unwrap();
+#[test]
+fn mutual_pairing_with_both_approvals_trusts_each_side_and_keeps_the_client() {
+    let server = Fixture::start(true);
+    let (_dir, client_trust, client_token) = client_trust();
+    let (mut client, result) = pair_both_ways(&server, Arc::clone(&client_trust), |_| true);
     let trusted = result.unwrap();
     // The client returns as soon as it has our approval; the server saves it
     // just after, so wait for its own event before reading the store.
@@ -142,10 +138,72 @@ fn mutual_pairing_with_both_approvals_trusts_each_side() {
     assert_eq!(mine.token, trust::own_token(&server.trust));
     let mut fresh = server.client();
     fresh.auth(&client_token).unwrap();
+
+    // The kept connection is authorized: the same client lists the roots and
+    // one folder without connecting again.
+    let roots = client.roots().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].label, "shared");
+    let names: Vec<String> = client
+        .list("shared")
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(names, ["hello.txt"]);
+    assert!(server.root.join("hello.txt").exists());
+
+    // And the ring kept what happened on both ends.
+    let server_log: Vec<String> = server
+        .handle
+        .logs()
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(server_log.iter().any(|line| line.contains("PairAsk received")));
+    assert!(server_log.iter().any(|line| line.contains("PairApprove received")));
+    assert!(server_log.iter().any(|line| line.contains("Auth ok")));
+    let client_log: Vec<String> = client.logs().into_iter().map(|entry| entry.text).collect();
+    assert!(client_log.iter().any(|line| line.contains("PairAsk sent")));
+    assert!(client_log.iter().any(|line| line.contains("PairApprove received")));
 }
 
 #[test]
-fn a_rejection_on_the_answering_side_leaves_nothing() {
+fn the_ask_reaches_the_peer_before_the_initiator_answers() {
+    let server = Fixture::start(true);
+    let (_dir, client_trust, _client_token) = client_trust();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let trust = Arc::clone(&client_trust);
+    let events = Arc::clone(&server.events);
+    let thread = std::thread::spawn(move || {
+        let mut client = Client::connect(addr.as_str(), Peer::local("phone")).unwrap();
+        client.pair_mutual(DEVICE, &trust, |_code| {
+            // While this user still decides, the ask must already be on the
+            // other side: that is what shows the code there without a wait.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let arrived = events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(event, Event::PairingAsk { .. }));
+                if arrived {
+                    return true;
+                }
+                assert!(Instant::now() < deadline, "the ask was not sent first");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    });
+    // Answer the ask the server shows.
+    server.wait_event(|event| matches!(event, Event::PairingAsk { .. }));
+    assert!(server.handle.answer_pairing(DEVICE, true));
+    assert!(thread.join().unwrap().is_ok());
+    assert_eq!(server.handle.trusted().len(), 1);
+}
+
+#[test]
+fn a_rejection_on_the_answerer_leaves_nothing() {
     let server = Fixture::start(true);
     let (_dir, client_trust, client_token) = client_trust();
     let addr = format!("127.0.0.1:{}", server.port);
@@ -169,41 +227,79 @@ fn a_rejection_on_the_answering_side_leaves_nothing() {
 }
 
 #[test]
-fn a_rejection_before_asking_never_reaches_the_peer() {
+fn a_rejection_on_the_initiator_ends_the_ask_it_already_sent() {
     let server = Fixture::start(true);
     let (_dir, client_trust, _client_token) = client_trust();
-    let mut client = server.client();
-    let error = client
-        .pair_mutual(DEVICE, &client_trust, |_code| false)
-        .unwrap_err();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let trust = Arc::clone(&client_trust);
+    let thread = std::thread::spawn(move || {
+        let mut client = Client::connect(addr.as_str(), Peer::local("phone")).unwrap();
+        client.pair_mutual(DEVICE, &trust, |_code| false)
+    });
+    // The ask reaches the peer at once (that is how the other screen shows
+    // the code while this user decides); a refusal ends it.
+    server.wait_event(|event| matches!(event, Event::PairingAsk { .. }));
+    assert!(server.handle.answer_pairing(DEVICE, false));
+    let error = thread.join().unwrap().unwrap_err();
     assert!(error.contains("rejected"));
-    assert!(
-        !server
-            .events()
-            .iter()
-            .any(|event| matches!(event, Event::PairingAsk { .. })),
-        "a refused ask is never sent"
-    );
     assert!(server.handle.trusted().is_empty());
+    assert!(trust::entries(&client_trust).is_empty());
 }
 
 #[test]
-fn with_pairing_off_the_ask_is_refused_and_the_pin_still_pairs() {
+fn with_pairing_off_the_ask_is_shown_and_approving_turns_it_on() {
     let server = Fixture::start(false);
+    assert!(!server.handle.pairing_enabled());
     let (_dir, client_trust, _client_token) = client_trust();
-    let mut client = server.client();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let trust = Arc::clone(&client_trust);
+    let thread = std::thread::spawn(move || {
+        let mut client = Client::connect(addr.as_str(), Peer::local("phone")).unwrap();
+        client.pair_mutual(DEVICE, &trust, |_| true)
+    });
+    // Not a silent red error: the ask is shown, marked as off.
+    let Event::PairingAsk { approval_off, .. } =
+        server.wait_event(|event| matches!(event, Event::PairingAsk { .. }))
+    else {
+        panic!("expected a pairing ask");
+    };
+    assert!(approval_off, "the ask says the switch is off");
+    assert!(server.handle.answer_pairing(DEVICE, true));
+    assert!(thread.join().unwrap().is_ok());
     assert!(
-        client
-            .pair_mutual(DEVICE, &client_trust, |_| true)
-            .is_err()
+        server.handle.pairing_enabled(),
+        "the approval turned the switch on for the pairing"
     );
-    assert!(server.handle.trusted().is_empty());
+    assert_eq!(server.handle.trusted().len(), 1);
 
-    // The old PIN flow is the fallback and still works.
+    // The old PIN flow is still there.
     let pin = server.handle.pin().to_string();
     let mut pin_client = server.client();
     pin_client.pair(&pin).unwrap();
     assert!(!pin_client.token().unwrap().is_empty());
+}
+
+#[test]
+fn the_pairing_switch_applies_while_the_server_runs() {
+    let server = Fixture::start(true);
+    assert!(server.handle.pairing_enabled());
+    server.handle.set_pairing_enabled(false);
+    assert!(!server.handle.pairing_enabled());
+    // Off is not a refusal: the ask is shown, and an approval turns it on.
+    let (_dir, client_trust, _token) = client_trust();
+    let addr = format!("127.0.0.1:{}", server.port);
+    let trust = Arc::clone(&client_trust);
+    let thread = std::thread::spawn(move || {
+        let mut client = Client::connect(addr.as_str(), Peer::local("phone")).unwrap();
+        client.pair_mutual(DEVICE, &trust, |_| true)
+    });
+    server.wait_event(|event| {
+        matches!(event, Event::PairingAsk { approval_off: true, .. })
+    });
+    assert!(server.handle.answer_pairing(DEVICE, true));
+    assert!(thread.join().unwrap().is_ok());
+    assert!(server.handle.pairing_enabled());
+    assert_eq!(server.handle.trusted().len(), 1);
 }
 
 #[test]

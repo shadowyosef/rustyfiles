@@ -37,7 +37,7 @@ pub fn nearby(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
             widgets::button(("ds-near-pair", i), t!("Pair"), false, p)
                 // One code at a time: the runtime also refuses a second.
                 .when(pairing, |button| button.opacity(0.5))
-                .on_click(cx.listener(move |v, _, _, cx| v.device_sync_pair_nearby(device.clone(), cx)))
+                .on_click(cx.listener(move |v, _, window, cx| v.device_sync_pair_nearby(device.clone(), window, cx)))
                 .into_any_element()
         };
         let note = format!("{} · {}:{} · {}", peer.platform, peer.addr, peer.port, peer.fingerprint);
@@ -72,12 +72,27 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
 /// Opens the prompt of a waiting code: Approve / Reject answer the pairing
 /// thread (or the server's ask) that is waiting on it.
 pub fn open_pairing_code(pair: PairingCode, window: &mut Window, cx: &mut Context<ServicesView>) {
+    log::info!(
+        "device sync: showing pairing code {} for {} (we_asked={}, approval_off={})",
+        pair.code,
+        pair.device,
+        pair.we_asked,
+        pair.approval_off
+    );
     let title = if pair.we_asked {
         format!("{} {}", t!("Pair with"), pair.name)
     } else {
         format!("{} {}", t!("Pairing request from"), pair.name)
     };
-    let message = format!("{} {}", t!("Compare this code on both devices:"), pair.code);
+    let message = if pair.approval_off {
+        format!(
+            "{} {}",
+            t!("Mutual approval is off; approving turns it on. The code:"),
+            pair.code
+        )
+    } else {
+        format!("{} {}", t!("Compare this code on both devices:"), pair.code)
+    };
     let yes = cx.entity().downgrade();
     let no = cx.entity().downgrade();
     prompt::show(

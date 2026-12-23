@@ -42,6 +42,10 @@ impl ServicesView {
 
     pub(super) fn device_sync_toggle(&mut self, cx: &mut Context<Self>) {
         let runtime = self.device_sync.clone();
+        log::info!(
+            "device sync: the user pressed {}",
+            if self.device_sync_ui.running { "stop" } else { "start" }
+        );
         if self.device_sync_ui.running {
             // The switch flips now; the poll corrects it if the stop fails.
             self.device_sync_ui.running = false;
@@ -104,6 +108,7 @@ impl ServicesView {
         let runtime = self.device_sync.clone();
         let mut settings = runtime.settings();
         settings.allow_clipboard = !settings.allow_clipboard;
+        log::info!("device sync: clipboard exchange set to {}", settings.allow_clipboard);
         match runtime.save_settings(settings) {
             Ok(()) => {
                 self.notice = Some(if self.device_sync_ui.running {
@@ -169,6 +174,7 @@ impl ServicesView {
 
     fn device_sync_pair(&mut self, address: String, pin: String, cx: &mut Context<Self>) {
         let runtime = self.device_sync.clone();
+        log::info!("device sync: pairing with {address} by PIN");
         self.run_ds(
             cx,
             move || runtime.pair(&address, &pin),
@@ -181,10 +187,12 @@ impl ServicesView {
 
     pub(super) fn device_sync_connect(&mut self, address: String, cx: &mut Context<Self>) {
         let runtime = self.device_sync.clone();
+        log::info!("device sync: connecting to {address}");
         self.run_ds(cx, move || runtime.connect(&address), |v, _, _cx| v.notice = Some(t!("Connected").to_string()));
     }
 
     pub(super) fn device_sync_disconnect(&mut self, address: String, cx: &mut Context<Self>) {
+        log::info!("device sync: disconnecting from {address}");
         self.device_sync.disconnect(&address);
         if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
             self.device_sync_ui.close();
@@ -193,6 +201,7 @@ impl ServicesView {
     }
 
     pub(super) fn device_sync_forget(&mut self, address: String, cx: &mut Context<Self>) {
+        log::info!("device sync: forgetting {address}");
         if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
             self.device_sync_ui.close();
         }
@@ -202,6 +211,7 @@ impl ServicesView {
 
     /// Opens (or closes) the browser of one device, connecting first if needed.
     pub(super) fn device_sync_browse(&mut self, address: String, cx: &mut Context<Self>) {
+        log::info!("device sync: browsing {address}");
         if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
             self.device_sync_ui.close();
             cx.notify();
@@ -285,6 +295,7 @@ impl ServicesView {
 
     /// Puts the clipboard's text on every connected device.
     pub(super) fn device_sync_send_clipboard(&mut self, cx: &mut Context<Self>) {
+        log::info!("device sync: sending the clipboard");
         let text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
         let Some(text) = text else {
             self.error = Some(t!("The clipboard has no text").to_string());
@@ -308,6 +319,7 @@ impl ServicesView {
     /// What opening the page does, in the background: discovery on and the
     /// server up when its setting says so (never in the middle of a draw).
     pub(super) fn device_sync_open(&mut self, cx: &mut Context<Self>) {
+        log::info!("device sync: the page opened");
         let runtime = self.device_sync.clone();
         cx.spawn(async move |this, cx| {
             let started = cx.background_executor().spawn(async move { runtime.open_page() }).await;
@@ -329,11 +341,50 @@ impl ServicesView {
 
     /// Pairs with a nearby device: the code appears in a dialog (opened
     /// after the draw that sees it) and the pairing thread waits for it.
-    pub(super) fn device_sync_pair_nearby(&mut self, device: String, cx: &mut Context<Self>) {
+    ///
+    /// When the pairing switch is off, one prompt turns it on first: being
+    /// off is not a pairing error.
+    pub(super) fn device_sync_pair_nearby(&mut self, device: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.device_sync_ui.pairing.is_some() {
             return;
         }
+        if !self.device_sync.pairing_enabled() {
+            self.device_sync_confirm_pairing(device, window, cx);
+            return;
+        }
+        self.device_sync_start_pairing(device, cx);
+    }
+
+    /// One clear step: mutual approval is off, so ask whether to turn it on
+    /// and pair (instead of starting a pairing that ends in a red error).
+    fn device_sync_confirm_pairing(&mut self, device: String, window: &mut Window, cx: &mut Context<Self>) {
         let runtime = self.device_sync.clone();
+        let me = cx.entity().downgrade();
+        prompt::show(
+            t!("Mutual approval is off"),
+            Some(t!("Mutual approval is off; turn it on and pair?").to_string()),
+            None,
+            vec![
+                Button::new(t!("Turn on and pair"), Kind::Primary, move |_, window, cx| {
+                    let runtime = runtime.clone();
+                    runtime.set_pairing_enabled(true)?;
+                    let device = device.clone();
+                    let me = me.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = me.update(cx, |v, cx| v.device_sync_start_pairing(device, cx));
+                    });
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn device_sync_start_pairing(&mut self, device: String, cx: &mut Context<Self>) {
+        let runtime = self.device_sync.clone();
+        log::info!("device sync: pairing with nearby {device}");
         self.run_ds(cx, move || runtime.pair_nearby(&device), |v, trusted, _cx| {
             let name = if trusted.name.is_empty() { trusted.fingerprint } else { trusted.name };
             v.notice = Some(format!("{} {name}", t!("Paired with")));
@@ -343,6 +394,19 @@ impl ServicesView {
 
     /// The dialog's Approve (`true`) or Reject (`false`).
     pub(super) fn device_sync_pair_answer(&mut self, approve: bool, cx: &mut Context<Self>) {
+        log::info!("device sync: the user answered the pairing approve={approve}");
+        // Approving an ask that came in while the switch was off is the
+        // consent to turn it on for the pairing.
+        let approval_off = self
+            .device_sync_ui
+            .pairing
+            .as_ref()
+            .is_some_and(|pair| pair.approval_off);
+        if approve && approval_off {
+            if let Err(error) = self.device_sync.set_pairing_enabled(true) {
+                self.error = Some(error);
+            }
+        }
         // The opened-dialog marker stays until the pairing is over: clearing
         // it now would open the same dialog again on the next draw.
         if !self.device_sync.answer_pairing(approve) && approve {
@@ -358,6 +422,7 @@ impl ServicesView {
 
     /// Forgets a trusted device here and on the other side when it is reachable.
     pub(super) fn device_sync_forget_trusted(&mut self, device: String, cx: &mut Context<Self>) {
+        log::info!("device sync: forgetting trusted {device}");
         let runtime = self.device_sync.clone();
         self.run_ds(cx, move || runtime.unpair_trusted(&device), |v, _, _cx| {
             v.notice = Some(t!("Device forgotten").to_string());

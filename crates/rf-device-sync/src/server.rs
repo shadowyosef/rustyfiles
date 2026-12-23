@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use crate::auth::{self, PinGuard};
 use crate::discovery;
 use crate::history;
+use crate::logs;
 use crate::modules;
 use crate::pairing::PendingPairings;
 use crate::paths;
@@ -27,12 +28,16 @@ pub enum Event {
     PairingRequest { peer: Peer, addr: String },
     /// A device asks to pair by comparing `code` on both screens: the app
     /// shows it and answers with `ServerHandle::answer_pairing(device, ..)`.
+    /// `approval_off` is true when this device's pairing switch was off: the
+    /// app should say so in one clear step, and an approval turns the switch
+    /// on for the pairing.
     PairingAsk {
         peer: Peer,
         addr: String,
         code: String,
         device: String,
         fingerprint: String,
+        approval_off: bool,
     },
     /// A device paired (with the PIN or the code).
     Paired { peer: Peer, addr: String },
@@ -101,6 +106,23 @@ impl ServerHandle {
     /// The devices trusted right now.
     pub fn trusted(&self) -> Vec<TrustedPeer> {
         trust::entries(&self.shared.trust)
+    }
+
+    /// What the server did, oldest first: every connection, pairing message,
+    /// approval, saved token and auth result, with its time and peer.
+    pub fn logs(&self) -> Vec<crate::LogEntry> {
+        logs::entries(&self.shared.logs)
+    }
+
+    /// Turns mutual-code pairing on or off while running: the app's switch.
+    /// Off keeps the PIN flow only.
+    pub fn set_pairing_enabled(&self, enabled: bool) {
+        self.shared.pairing_enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Whether mutual-code pairing is on right now.
+    pub fn pairing_enabled(&self) -> bool {
+        self.shared.pairing_enabled.load(Ordering::SeqCst)
     }
 
     /// The user's answer to a `PairingAsk`; false when there is no such ask
@@ -249,7 +271,7 @@ impl Server {
             roots: paths::shared_roots(&settings.roots),
             allow_write: settings.allow_write,
             allow_clipboard: settings.allow_clipboard,
-            pairing_enabled: settings.pairing_enabled,
+            pairing_enabled: AtomicBool::new(settings.pairing_enabled),
             // Only tokens issued by a PIN pairing in this run: a trusted
             // device's token is checked against the trust store itself.
             tokens: Mutex::new(std::collections::HashSet::new()),
@@ -259,6 +281,7 @@ impl Server {
             history: history::shared(),
             modules: modules::shared(),
             guard: Mutex::new(PinGuard::default()),
+            logs: logs::shared(),
             stop: Arc::clone(&stop),
             on_event: Arc::clone(&on_event),
             on_clipboard: Arc::new(on_clipboard),
@@ -277,6 +300,11 @@ impl Server {
             Arc::clone(&beacon_stop),
         )
         .ok();
+        logs::push(
+            &shared.logs,
+            "this device",
+            format!("listening on port {port}"),
+        );
         on_event(Event::Started {
             port,
             pin: pin.clone(),

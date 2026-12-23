@@ -3,12 +3,24 @@
 
 use std::collections::VecDeque;
 use std::io::{BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::history::{self, SharedHistory};
+use crate::logs::{self, SharedLog};
 use crate::proto::{self, ClipboardText, Entry, Message, ModuleState, Peer, Root};
 use crate::trust::{self, SharedTrust, TrustedPeer};
+
+/// How long one TCP attempt may take before it is tried again. The OS
+/// retransmits a lost SYN only after seconds (Windows: 3 s, 9 s, then 21 s),
+/// which is where a pairing's ~20 s wait came from when Wi-Fi power save
+/// dropped the first ones; a fresh attempt sends a new SYN at once.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Attempts per address. Windows reports a refused connection as a timeout
+/// through `connect_timeout`, so the worst case for a closed port is this
+/// many seconds - still far below the 20 s one lost SYN would cost.
+const CONNECT_TRIES: u32 = 5;
 
 /// A connection to one Device Sync server.
 pub struct Client {
@@ -17,6 +29,10 @@ pub struct Client {
     /// This device, as introduced to the other side.
     local: Peer,
     peer: Peer,
+    /// The server's address, for the log lines.
+    addr: String,
+    /// What this connection did, for the app's log and a bug report.
+    logs: SharedLog,
     token: Option<String>,
     /// Clipboard pushes that arrived while waiting for another reply.
     clipboard: VecDeque<ClipboardText>,
@@ -28,24 +44,42 @@ pub struct Client {
 impl Client {
     /// Connects and exchanges `Hello`; nothing is authorized yet.
     pub fn connect(addr: impl ToSocketAddrs, peer: Peer) -> Result<Self, String> {
-        let stream =
-            TcpStream::connect(addr).map_err(|error| format!("cannot connect: {error}"))?;
+        let stream = connect_tcp(addr)?;
+        let addr = stream
+            .peer_addr()
+            .map(|addr| addr.to_string())
+            .unwrap_or_default();
         stream.set_nodelay(true).ok();
         let mut out = stream.try_clone().map_err(|error| error.to_string())?;
         let mut input = BufReader::new(stream);
         let local = peer;
+        let logs = logs::shared();
+        logs::push(&logs, &addr, "connected: Hello sent");
         proto::send(&mut out, &Message::Hello(local.clone()))
             .map_err(|error| error.to_string())?;
         let peer = match proto::recv(&mut input).map_err(|error| error.to_string())? {
             Some(Message::Hello(peer)) => peer,
-            Some(other) => return Err(format!("unexpected greeting: {}", other.kind())),
-            None => return Err("connection closed during greeting".to_string()),
+            Some(other) => {
+                logs::push(&logs, &addr, format!("unexpected greeting: {}", other.kind()));
+                return Err(format!("unexpected greeting: {}", other.kind()));
+            }
+            None => {
+                logs::push(&logs, &addr, "connection closed during greeting");
+                return Err("connection closed during greeting".to_string());
+            }
         };
+        logs::push(
+            &logs,
+            &format!("{} ({addr})", peer.name),
+            format!("Hello received: {} {}", peer.platform, peer.version),
+        );
         Ok(Self {
             input,
             out,
             local,
             peer,
+            addr,
+            logs,
             token: None,
             clipboard: VecDeque::new(),
             modules: VecDeque::new(),
@@ -63,6 +97,12 @@ impl Client {
         self.token.as_deref()
     }
 
+    /// What this connection did, oldest first: connects, pairing messages,
+    /// approvals, saved tokens and auth results.
+    pub fn logs(&self) -> Vec<crate::LogEntry> {
+        logs::entries(&self.logs)
+    }
+
     /// The clipboard texts received so far, newest first.
     pub fn clipboard_history(&self) -> Vec<ClipboardText> {
         history::items(&self.history)
@@ -73,14 +113,22 @@ impl Client {
         self.send(&Message::PairRequest {
             pin: pin.to_string(),
         })?;
+        self.note("PairRequest sent (PIN)");
         match self.recv_raw()? {
             Message::PairAccepted { token, peer } => {
+                self.note(format!("PairAccepted: token saved, peer {}", peer.name));
                 self.token = Some(token);
                 self.peer = peer.clone();
                 Ok(peer)
             }
-            Message::PairRejected { reason } => Err(reason),
-            other => Err(format!("unexpected pairing reply: {}", other.kind())),
+            Message::PairRejected { reason } => {
+                self.note(format!("PairRejected: {reason}"));
+                Err(reason)
+            }
+            other => {
+                self.note(format!("unexpected pairing reply: {}", other.kind()));
+                Err(format!("unexpected pairing reply: {}", other.kind()))
+            }
         }
     }
 
@@ -88,10 +136,11 @@ impl Client {
     ///
     /// `device` is this device's id and `trust` keeps its token and the
     /// devices it knows; `approve` shows the code and returns the user's
-    /// answer. The initiator approves before the ask goes out, so a refused
-    /// ask never reaches the peer. On success the other device is saved in
-    /// `trust` (the other side saved us already) and the connection is
-    /// authenticated.
+    /// answer. The ask goes out first, so the other screen shows the same
+    /// code at once while this user is still deciding; a refusal is sent back
+    /// as `PairRejected` and leaves nothing. On success the other device is
+    /// saved in `trust` (the other side saved us already) and the connection
+    /// is authenticated.
     pub fn pair_mutual(
         &mut self,
         device: &str,
@@ -103,21 +152,29 @@ impl Client {
             return Err("the device id and token are needed to pair".to_string());
         }
         let code = crate::pairing::new_code()?;
-        if !approve(&code) {
-            return Err("the user rejected".to_string());
-        }
         let fingerprint = crate::identity::fingerprint(device);
         self.send(&Message::PairAsk {
             peer: self.local.clone(),
-            code,
+            code: code.clone(),
             device: device.to_string(),
             fingerprint: fingerprint.clone(),
         })?;
+        self.note(format!("PairAsk sent (code {code})"));
+        if !approve(&code) {
+            // The ask is already out: the other side must know it is over.
+            self.send(&Message::PairRejected {
+                reason: "the user rejected".to_string(),
+            })?;
+            self.note("the user rejected: PairRejected sent");
+            return Err("the user rejected".to_string());
+        }
+        self.note("the user approved");
         self.send(&Message::PairApprove {
             token: token.clone(),
             device: device.to_string(),
             fingerprint,
         })?;
+        self.note("PairApprove sent");
         loop {
             match self.recv_raw()? {
                 Message::PairApprove {
@@ -135,15 +192,27 @@ impl Client {
                         fingerprint,
                     };
                     trust::save(trust, trusted.clone())?;
+                    self.note(format!(
+                        "PairApprove received: {} trusted, token saved",
+                        trusted.device
+                    ));
                     return Ok(trusted);
                 }
-                Message::PairRejected { reason } => return Err(reason),
-                Message::Error { message } => return Err(message),
+                Message::PairRejected { reason } => {
+                    self.note(format!("PairRejected: {reason}"));
+                    return Err(reason);
+                }
+                Message::Error { message } => {
+                    self.note(format!("pairing error: {message}"));
+                    return Err(message);
+                }
                 Message::Clipboard { text, sensitive } => {
                     self.keep(ClipboardText { text, sensitive });
                 }
                 other => {
-                    return Err(format!("unexpected pairing reply: {}", other.kind()));
+                    let text = format!("unexpected pairing reply: {}", other.kind());
+                    self.note(text.clone());
+                    return Err(text);
                 }
             }
         }
@@ -156,15 +225,20 @@ impl Client {
         self.send(&Message::Unpair {
             device: device.to_string(),
         })?;
+        self.note("Unpair sent");
         loop {
             match self.recv_raw()? {
                 Message::Unpaired { device: forgotten } => {
                     if forgotten == device {
+                        self.note("Unpaired: the other side forgot us");
                         return Ok(());
                     }
                     return Err("the other device forgot another device".to_string());
                 }
-                Message::Error { message } => return Err(message),
+                Message::Error { message } => {
+                    self.note(format!("unpair refused: {message}"));
+                    return Err(message);
+                }
                 Message::Clipboard { text, sensitive } => {
                     self.keep(ClipboardText { text, sensitive });
                 }
@@ -181,14 +255,23 @@ impl Client {
         self.send(&Message::Auth {
             token: token.to_string(),
         })?;
+        self.note("Auth sent");
         self.send(&Message::Roots)?;
         match self.recv_raw()? {
             Message::RootsList { .. } => {
                 self.token = Some(token.to_string());
+                self.note("Auth ok: token saved");
                 Ok(())
             }
-            Message::Error { message } => Err(message),
-            other => Err(format!("unexpected auth reply: {}", other.kind())),
+            Message::Error { message } => {
+                self.note(format!("Auth refused: {message}"));
+                Err(message)
+            }
+            other => {
+                let text = format!("unexpected auth reply: {}", other.kind());
+                self.note(text.clone());
+                Err(text)
+            }
         }
     }
 
@@ -360,6 +443,20 @@ impl Client {
         }
     }
 
+    /// The peer as a log line names it: its name and the server's address.
+    fn label(&self) -> String {
+        if self.addr.is_empty() {
+            self.peer.name.clone()
+        } else {
+            format!("{} ({})", self.peer.name, self.addr)
+        }
+    }
+
+    /// One line in this connection's ring (and the console).
+    fn note(&self, text: impl Into<String>) {
+        logs::push(&self.logs, &self.label(), text);
+    }
+
     fn send(&mut self, message: &Message) -> Result<(), String> {
         proto::send(&mut self.out, message).map_err(|error| error.to_string())
     }
@@ -392,6 +489,34 @@ impl Client {
         history::push(&self.history, item.clone());
         self.clipboard.push_back(item);
     }
+}
+
+/// Connects to the first reachable address, retrying a timed-out attempt
+/// with a fresh SYN. A refusal (the port is closed) is final: retrying cannot
+/// change it.
+fn connect_tcp(addr: impl ToSocketAddrs) -> Result<TcpStream, String> {
+    let addresses: Vec<SocketAddr> = addr
+        .to_socket_addrs()
+        .map_err(|error| format!("cannot resolve: {error}"))?
+        .collect();
+    if addresses.is_empty() {
+        return Err("cannot connect: no address".to_string());
+    }
+    let mut last = String::new();
+    for _ in 0..CONNECT_TRIES {
+        for address in &addresses {
+            match TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => {
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                        return Err(format!("cannot connect: {error}"));
+                    }
+                    last = error.to_string();
+                }
+            }
+        }
+    }
+    Err(format!("cannot connect: {last}"))
 }
 
 fn receive_file(client: &mut Client, file: &mut std::fs::File) -> Result<u64, String> {
