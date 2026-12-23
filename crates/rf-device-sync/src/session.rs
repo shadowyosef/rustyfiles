@@ -368,6 +368,27 @@ fn converse(
                 }
                 incoming::receive_write(shared, input, out, path, size)?;
             }
+            Message::Mkdir { path } => {
+                if !authorized {
+                    deny(out)?;
+                    continue;
+                }
+                reply_change(out, &path, write_allowed(shared).and_then(|()| files::mkdir(&shared.roots, &path)))?;
+            }
+            Message::Rename { from, to } => {
+                if !authorized {
+                    deny(out)?;
+                    continue;
+                }
+                reply_change(out, &to, write_allowed(shared).and_then(|()| files::rename(&shared.roots, &from, &to)))?;
+            }
+            Message::Delete { path } => {
+                if !authorized {
+                    deny(out)?;
+                    continue;
+                }
+                reply_change(out, &path, write_allowed(shared).and_then(|()| files::delete(&shared.roots, &path)))?;
+            }
             Message::Clipboard { text, sensitive } => {
                 if !authorized {
                     deny(out)?;
@@ -425,6 +446,29 @@ fn peer_label(peer: &Option<Peer>, addr: &str) -> String {
     match peer {
         Some(peer) => format!("{} ({addr})", peer.name),
         None => addr.to_string(),
+    }
+}
+
+/// The write switch, as the file changes check it: a change to the other
+/// device's files is a write like an upload.
+fn write_allowed(shared: &Shared) -> Result<(), String> {
+    if shared.allow_write.load(Ordering::SeqCst) {
+        Ok(())
+    } else {
+        Err("writing is not allowed on this device".to_string())
+    }
+}
+
+/// One file change's answer: `Done` with the path it left, or the reason.
+fn reply_change(out: &Mutex<TcpStream>, path: &str, result: Result<(), String>) -> Result<(), String> {
+    match result {
+        Ok(()) => reply(
+            out,
+            &Message::Done {
+                path: path.to_string(),
+            },
+        ),
+        Err(message) => reply(out, &Message::Error { message }),
     }
 }
 

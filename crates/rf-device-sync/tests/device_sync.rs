@@ -163,6 +163,30 @@ fn writes_when_allowed_and_is_refused_when_not() {
 }
 
 #[test]
+fn makes_renames_and_deletes_remote_entries_when_allowed() {
+    let allowed = Fixture::start(true, false, "353535");
+    let mut client = allowed.paired("353535");
+    client.mkdir("shared/made/deep").unwrap();
+    assert!(allowed.root.join("made").join("deep").is_dir());
+    let local = allowed._dir.path().join("change.txt");
+    fs::write(&local, b"change me").unwrap();
+    client.write_file("shared/made/change.txt", &local).unwrap();
+    client.rename("shared/made/change.txt", "shared/made/deep/renamed.txt").unwrap();
+    assert_eq!(fs::read(allowed.root.join("made").join("deep").join("renamed.txt")).unwrap(), b"change me");
+    client.delete("shared/made/deep/renamed.txt").unwrap();
+    assert!(!allowed.root.join("made").join("deep").join("renamed.txt").exists());
+    client.delete("shared/made").unwrap();
+    assert!(!allowed.root.join("made").exists());
+    // The shared root itself is never deleted.
+    assert!(client.delete("shared").is_err());
+
+    let refused = Fixture::start(false, false, "363636");
+    let mut client = refused.paired("363636");
+    assert!(client.mkdir("shared/no").is_err());
+    assert!(!refused.root.join("no").exists());
+}
+
+#[test]
 fn a_paired_client_reads_writes_and_exchanges_clipboard_and_info() {
     let fixture = Fixture::start(true, true, "135790");
     let mut client = fixture.paired("135790");

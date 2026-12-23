@@ -11,15 +11,15 @@ use crate::prompt::{self, Button, Kind};
 use crate::t;
 
 use super::device_sync_lan::PairingCode;
+use super::device_sync_page::ControlPanel;
 use super::device_sync_runtime;
-use super::device_sync_page::free_path;
 use super::view::ServicesView;
 
 impl ServicesView {
     /// Runs `work` on the background executor and `done` back here: every
     /// Device Sync call may wait on a socket or a disk, so none runs on the
     /// interface thread.
-    fn run_ds<T: Send + 'static>(
+    pub(super) fn run_ds<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
         work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -32,7 +32,7 @@ impl ServicesView {
                     Ok(value) => done(v, value, cx),
                     Err(e) => {
                         // Nothing is loading any more, whatever it was.
-                        v.device_sync_ui.loading = false;
+                        v.device_sync_ui.storage.loading = false;
                         v.error = Some(e);
                     }
                 }
@@ -255,115 +255,95 @@ impl ServicesView {
     pub(super) fn device_sync_disconnect(&mut self, address: String, cx: &mut Context<Self>) {
         log::info!("device sync: disconnecting from {address}");
         self.device_sync.disconnect(&address);
-        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
-            self.device_sync_ui.close();
+        if self.device_sync_ui.selected.as_deref() == Some(address.as_str()) {
+            self.device_sync_ui.panel = ControlPanel::Cards;
+            self.device_sync_ui.storage.close();
         }
         cx.notify();
     }
 
+    pub(super) fn device_sync_disconnect_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.device_sync_ui.selected.clone() {
+            self.device_sync_disconnect(target, cx);
+        }
+    }
+
+    pub(super) fn device_sync_connect_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.device_sync_ui.selected.clone() {
+            self.device_sync_connect(target, cx);
+        }
+    }
+
     pub(super) fn device_sync_forget(&mut self, address: String, cx: &mut Context<Self>) {
         log::info!("device sync: forgetting {address}");
-        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
-            self.device_sync_ui.close();
+        if self.device_sync_ui.selected.as_deref() == Some(address.as_str()) {
+            self.device_sync_ui.panel = ControlPanel::Cards;
+            self.device_sync_ui.storage.close();
         }
         let runtime = self.device_sync.clone();
         self.run_ds(cx, move || runtime.forget(&address), |v, _, _cx| v.notice = Some(t!("Device forgotten").to_string()));
     }
 
-    /// Opens (or closes) the browser of one device, connecting first if needed.
+    /// Opens one device's control screen (the Browse button, a device row).
     pub(super) fn device_sync_browse(&mut self, address: String, cx: &mut Context<Self>) {
-        log::info!("device sync: browsing {address}");
-        if self.device_sync_ui.open.as_deref() == Some(address.as_str()) {
-            self.device_sync_ui.close();
-            cx.notify();
-            return;
-        }
+        self.device_sync_open_screen(address, cx);
+        self.device_sync_storage_panel(cx);
+    }
+
+    /// Picks one device and shows its control screen: the same pick the
+    /// sidebar makes, followed at once.
+    pub(super) fn device_sync_open_screen(&mut self, target: String, cx: &mut Context<Self>) {
+        self.device_sync.select(&target);
+        self.device_sync_follow_selection(cx);
+    }
+
+    /// Reads the pick once and shows its screen; a device that is not
+    /// connected yet is waited for (its row says so).
+    pub(super) fn device_sync_follow_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.device_sync.take_selected() else { return };
+        log::info!("device sync: opening {target}");
         self.device_sync_ui.close();
-        self.device_sync_ui.open = Some(address.clone());
-        self.device_sync_ui.loading = true;
+        self.device_sync_ui.pending = (!self.device_sync.is_connected(&target)).then(|| target.clone());
+        self.device_sync_ui.selected = Some(target);
+        cx.notify();
+    }
+
+    /// Back to the device list (the remembered pick is dropped too).
+    pub(super) fn device_sync_back(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.close();
+        self.device_sync.clear_selected();
+        cx.notify();
+    }
+
+    /// Enters the storage pane of the selected device.
+    pub(super) fn device_sync_storage_panel(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.panel = ControlPanel::Storage;
+        self.storage_open(cx);
+    }
+
+    /// Enters the clipboard pane of the selected device.
+    pub(super) fn device_sync_clipboard_panel(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.panel = ControlPanel::Clipboard;
+        cx.notify();
+    }
+
+    /// Leaves the storage pane, back to the device's cards.
+    pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.storage.close();
+        self.device_sync_ui.panel = ControlPanel::Cards;
+        cx.notify();
+    }
+
+    /// Asks the selected device to ring (a module message the device app
+    /// answers; nothing rings on this PC).
+    pub(super) fn device_sync_ring(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.device_sync_ui.selected.clone() else { return };
         let runtime = self.device_sync.clone();
-        self.run_ds(
-            cx,
-            move || {
-                if !runtime.is_connected(&address) {
-                    runtime.connect(&address)?;
-                }
-                runtime.roots(&address)
-            },
-            |v, roots, _cx| {
-                v.device_sync_ui.loading = false;
-                v.device_sync_ui.roots = roots;
-            },
-        );
+        self.run_ds(cx, move || runtime.send_ring(&target), |v, _, _cx| v.notice = Some(t!("Ring sent").to_string()));
     }
 
-    /// One folder in the browser (an empty path is the roots again).
-    pub(super) fn device_sync_go(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(address) = self.device_sync_ui.open.clone() else { return };
-        if path.is_empty() {
-            // The root list: the path stays, so the same root resumes it.
-            self.device_sync_ui.at_roots = true;
-            self.device_sync_ui.loading = false;
-            cx.notify();
-            return;
-        }
-        self.device_sync_ui.at_roots = false;
-        self.device_sync_ui.path = path.clone();
-        self.device_sync_ui.loading = true;
-        let runtime = self.device_sync.clone();
-        self.run_ds(cx, move || runtime.list(&address, &path), |v, entries, _cx| {
-            v.device_sync_ui.loading = false;
-            v.device_sync_ui.entries = entries;
-        });
-    }
-
-    /// A root row: enters the root, or resumes the path kept when the user
-    /// went back to the root list.
-    pub(super) fn device_sync_root(&mut self, label: String, cx: &mut Context<Self>) {
-        let target = root_target(&label, &self.device_sync_ui.path);
-        self.device_sync_go(target, cx);
-    }
-
-    /// Downloads one file of the open device into Downloads.
-    pub(super) fn device_sync_download(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(address) = self.device_sync_ui.open.clone() else { return };
-        let path = device_sync_runtime::join_path(&self.device_sync_ui.path, &name);
-        let dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        let dest = free_path(&dir, &name);
-        let runtime = self.device_sync.clone();
-        self.run_ds(
-            cx,
-            move || runtime.read_to_file(&address, &path, &dest).map(|_| dest.clone()),
-            |v, dest, _cx| v.notice = Some(t!("Downloaded to {path}").replace("{path}", &dest.display().to_string())),
-        );
-    }
-
-    /// Picks a file and uploads it into the open folder.
-    pub(super) fn device_sync_upload(&mut self, cx: &mut Context<Self>) {
-        let Some(address) = self.device_sync_ui.open.clone() else { return };
-        let folder = self.device_sync_ui.path.clone();
-        let runtime = self.device_sync.clone();
-        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
-        rf_win::sta::run(move |owner| {
-            let _ = tx.send(rf_win::dialogs::pick(owner, t!("Choose a file to send"), rf_win::dialogs::Pick::File { filters: &[] }));
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Some(local)) = rx.await else { return };
-            let Some(name) = local.file_name().map(|name| name.to_string_lossy().into_owned()) else { return };
-            let target = device_sync_runtime::join_path(&folder, &name);
-            let result = cx.background_executor().spawn(async move { runtime.write_file(&address, &target, &local) }).await;
-            let _ = this.update(cx, |v, cx| {
-                match result {
-                    Ok(()) => v.notice = Some(t!("Uploaded").to_string()),
-                    Err(e) => v.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Puts the clipboard's text on every connected device.
+    /// Puts the clipboard's text on the selected device (or on every
+    /// connected one when no device is selected).
     pub(super) fn device_sync_send_clipboard(&mut self, cx: &mut Context<Self>) {
         log::info!("device sync: sending the clipboard");
         let text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
@@ -375,12 +355,17 @@ impl ServicesView {
         // The poll sees this text in the clipboard next: it must not send it again.
         self.device_sync_ui.last_clipboard = Some(text.clone());
         let runtime = self.device_sync.clone();
-        self.run_ds(cx, move || Ok(runtime.send_clipboard(&text)), |v, n, _cx| v.notice = Some(format!("{} ({n})", t!("Clipboard sent"))));
-    }
-
-    pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {
-        self.device_sync_ui.close();
-        cx.notify();
+        let target = self.device_sync_ui.selected.clone();
+        self.run_ds(
+            cx,
+            move || {
+                Ok(match target {
+                    Some(target) => runtime.send_clipboard_to(&target, &text),
+                    None => runtime.send_clipboard(&text),
+                })
+            },
+            |v, n, _cx| v.notice = Some(format!("{} ({n})", t!("Clipboard sent"))),
+        );
     }
 
     /// What opening the page does, in the background: discovery on and the
@@ -495,24 +480,5 @@ impl ServicesView {
             v.notice = Some(t!("Device forgotten").to_string());
             v.error = None;
         });
-    }
-}
-
-/// The path a root row opens: the kept path when it is inside that root (the
-/// user went back to the root list), else the root itself.
-fn root_target(label: &str, kept: &str) -> String {
-    if kept.split('/').next() == Some(label) { kept.to_string() } else { label.to_string() }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::root_target;
-
-    #[test]
-    fn a_root_resumes_the_kept_path_only_when_it_is_inside_it() {
-        assert_eq!(root_target("Docs", "Docs/a/b"), "Docs/a/b");
-        assert_eq!(root_target("Docs", "Other/a"), "Docs");
-        assert_eq!(root_target("Docs", ""), "Docs");
-        assert_eq!(root_target("Docs", "Docs"), "Docs");
     }
 }

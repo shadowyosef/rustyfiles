@@ -9254,6 +9254,7 @@ impl Workspace {
                 let devices = crate::services::device_sync_runtime::runtime().connected_devices();
                 for (i, device) in devices.into_iter().enumerate() {
                     let target = Location::Service("device-sync".into());
+                    let picked = device.target.clone();
                     col = col.child(
                         h_flex()
                             .id(("sb-ds-device", i))
@@ -9283,7 +9284,11 @@ impl Workspace {
                                         .child(device.platform.clone()),
                                 )
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| this.navigate(target.clone(), window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // The page opens this device's screen, not just its list.
+                                crate::services::device_sync_runtime::runtime().select(&picked);
+                                this.navigate(target.clone(), window, cx)
+                            })),
                     );
                 }
             }

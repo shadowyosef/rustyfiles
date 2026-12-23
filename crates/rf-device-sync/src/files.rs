@@ -59,6 +59,35 @@ pub fn read_file(
     Ok(size)
 }
 
+/// Makes one folder (and its parents) under a shared root.
+pub fn mkdir(roots: &[SharedRoot], virtual_path: &str) -> Result<(), String> {
+    let target = paths::resolve_create(roots, virtual_path)?;
+    std::fs::create_dir_all(&target).map_err(|error| format!("{}: {error}", target.display()))
+}
+
+/// Renames (or moves) one entry; both paths must stay under a shared root.
+pub fn rename(roots: &[SharedRoot], from: &str, to: &str) -> Result<(), String> {
+    let source = paths::resolve_read(roots, from)?;
+    let target = paths::resolve_create(roots, to)?;
+    std::fs::rename(&source, &target).map_err(|error| format!("{}: {error}", source.display()))
+}
+
+/// Deletes one file or folder (a folder with everything in it). The shared
+/// folder itself is never deleted from the network.
+pub fn delete(roots: &[SharedRoot], virtual_path: &str) -> Result<(), String> {
+    let target = paths::resolve_read(roots, virtual_path)?;
+    if roots.iter().any(|root| target == root.path) {
+        return Err("cannot delete the shared folder itself".to_string());
+    }
+    let meta = std::fs::symlink_metadata(&target).map_err(|error| format!("{}: {error}", target.display()))?;
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(&target)
+    } else {
+        std::fs::remove_file(&target)
+    };
+    result.map_err(|error| format!("{}: {error}", target.display()))
+}
+
 /// Milliseconds since the Unix epoch (0 when the platform cannot tell).
 fn modified_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
@@ -98,5 +127,32 @@ mod tests {
 
         assert!(read_file(&roots, "shared/sub", &mut |_| Ok(())).is_err());
         assert!(list(&roots, "shared/z.txt").is_err());
+    }
+
+    #[test]
+    fn makes_renames_and_deletes_inside_the_root_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shared");
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = paths::shared_roots(&[root.clone()]);
+
+        mkdir(&roots, "shared/new/deep").unwrap();
+        assert!(root.join("new").join("deep").is_dir());
+
+        std::fs::write(root.join("new").join("a.txt"), b"hello").unwrap();
+        rename(&roots, "shared/new/a.txt", "shared/new/deep/b.txt").unwrap();
+        assert!(!root.join("new").join("a.txt").exists());
+        assert_eq!(std::fs::read(root.join("new").join("deep").join("b.txt")).unwrap(), b"hello");
+
+        delete(&roots, "shared/new/deep/b.txt").unwrap();
+        assert!(!root.join("new").join("deep").join("b.txt").exists());
+        delete(&roots, "shared/new").unwrap();
+        assert!(!root.join("new").exists());
+
+        // The shared folder stays, and nothing escapes it.
+        assert!(delete(&roots, "shared").is_err());
+        assert!(mkdir(&roots, "shared/../escape").is_err());
+        assert!(rename(&roots, "shared/../x", "shared/y").is_err());
+        assert!(root.exists());
     }
 }

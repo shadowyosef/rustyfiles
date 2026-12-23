@@ -282,6 +282,23 @@ pub enum Message {
     WriteDone {
         path: String,
     },
+    /// Make one folder (and its parents) under a shared root.
+    Mkdir {
+        path: String,
+    },
+    /// Rename (or move) one entry inside the shared roots.
+    Rename {
+        from: String,
+        to: String,
+    },
+    /// Delete one file or folder under a shared root.
+    Delete {
+        path: String,
+    },
+    /// The reply to Mkdir, Rename and Delete.
+    Done {
+        path: String,
+    },
     /// Clipboard text, either direction after pairing.
     Clipboard {
         text: String,
@@ -323,6 +340,10 @@ impl Message {
             Self::Write { .. } => "Write",
             Self::WriteChunk { .. } => "WriteChunk",
             Self::WriteDone { .. } => "WriteDone",
+            Self::Mkdir { .. } => "Mkdir",
+            Self::Rename { .. } => "Rename",
+            Self::Delete { .. } => "Delete",
+            Self::Done { .. } => "Done",
             Self::Clipboard { .. } => "Clipboard",
             Self::ModuleSync { .. } => "ModuleSync",
             Self::Error { .. } => "Error",
@@ -417,6 +438,19 @@ mod tests {
                 module: "monefy".into(),
                 kind: "snapshot".into(),
                 payload: serde_json::json!({"balance": 12.5, "currency": "USD"}),
+            },
+            Message::Mkdir {
+                path: "Docs/new".into(),
+            },
+            Message::Rename {
+                from: "Docs/a.txt".into(),
+                to: "Docs/b.txt".into(),
+            },
+            Message::Delete {
+                path: "Docs/b.txt".into(),
+            },
+            Message::Done {
+                path: "Docs/b.txt".into(),
             },
         ];
         let mut wire = Vec::new();

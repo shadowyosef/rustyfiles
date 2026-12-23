@@ -371,6 +371,42 @@ impl Client {
         }
     }
 
+    /// Makes one folder (and its parents) under a shared root; the other
+    /// device must allow writing.
+    pub fn mkdir(&mut self, path: &str) -> Result<(), String> {
+        self.send(&Message::Mkdir {
+            path: path.to_string(),
+        })?;
+        self.change_reply()
+    }
+
+    /// Renames (or moves) one entry inside the shared roots.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        self.send(&Message::Rename {
+            from: from.to_string(),
+            to: to.to_string(),
+        })?;
+        self.change_reply()
+    }
+
+    /// Deletes one file or folder under a shared root.
+    pub fn delete(&mut self, path: &str) -> Result<(), String> {
+        self.send(&Message::Delete {
+            path: path.to_string(),
+        })?;
+        self.change_reply()
+    }
+
+    /// The reply to a file change: `Done`, or the other device's refusal
+    /// (writing off, a path outside the roots).
+    fn change_reply(&mut self) -> Result<(), String> {
+        match self.request()? {
+            Message::Done { .. } => Ok(()),
+            Message::Error { message } => Err(message),
+            other => Err(format!("unexpected change reply: {}", other.kind())),
+        }
+    }
+
     /// Sends clipboard text. `Err` when the other device refuses it (its
     /// `allow_clipboard` is off); an accepted text is echoed as the ack.
     pub fn send_clipboard(&mut self, text: &str) -> Result<(), String> {

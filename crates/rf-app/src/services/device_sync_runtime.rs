@@ -22,7 +22,7 @@ use super::runtime::data_dir;
 
 // The paired devices and the address text live in their own file; the page
 // and the shelf still reach them through this module.
-pub use super::device_sync_peers::{join_path, load_peers, normalize_address, save_peers, PairedDevice};
+pub use super::device_sync_peers::{clear_selected, join_path, load_peers, load_selected, normalize_address, save_peers, save_selected, PairedDevice};
 
 /// How many clipboard texts are kept (the engine's own ring keeps 20 too).
 const HISTORY: usize = 20;
@@ -72,6 +72,11 @@ struct Inner {
     pairing_ask: Option<PairingCode>,
     error: Option<String>,
     event: Option<String>,
+    /// The device the user picked (the sidebar or a row in the page): the
+    /// page reads it once and opens that device's screen. View state only;
+    /// the connection it opens is the runtime's own. Kept in a file so the
+    /// next run starts on the same device.
+    selected: Option<String>,
 }
 
 /// One device connected now, as the page's header and the sidebar name it.
@@ -81,6 +86,9 @@ pub struct ConnectedDevice {
     /// The device's own words for its system ("Android 15"), empty when it
     /// announced none.
     pub platform: String,
+    /// What the page opens for it: a paired device's address, or a trusted
+    /// device's id (its kept-open connection).
+    pub target: String,
 }
 
 /// The one Device Sync runtime of this app run (cheap to clone: shared state).
@@ -89,20 +97,26 @@ pub struct DeviceSyncRuntime {
     state: Arc<Mutex<Inner>>,
     /// Discovery, the trusted devices and auto-connect, kept beside it.
     lan: DeviceSyncLan,
+    /// The config folder (the selected device is remembered there).
+    dir: PathBuf,
 }
 
 static RUNTIME: OnceLock<DeviceSyncRuntime> = OnceLock::new();
 
-/// The process-wide runtime, made on first use: it reads `device-sync.toml`
-/// and `peers.toml` once.
+/// The process-wide runtime, made on first use: it reads `device-sync.toml`,
+/// `peers.toml` and the device picked last once.
 pub fn runtime() -> &'static DeviceSyncRuntime {
-    RUNTIME.get_or_init(|| {
-        let dir = data_dir();
-        let (settings, error) = match Settings::load(&dir) {
+    RUNTIME.get_or_init(|| DeviceSyncRuntime::open(&data_dir()))
+}
+
+impl DeviceSyncRuntime {
+    /// A runtime reading `dir`: the app's config folder, or a test's own.
+    fn open(dir: &Path) -> Self {
+        let (settings, error) = match Settings::load(dir) {
             Ok(settings) => (settings, None),
             Err(error) => (Settings::default(), Some(error)),
         };
-        DeviceSyncRuntime {
+        Self {
             state: Arc::new(Mutex::new(Inner {
                 port: settings.port,
                 settings,
@@ -111,17 +125,19 @@ pub fn runtime() -> &'static DeviceSyncRuntime {
                 stopped: false,
                 pin: String::new(),
                 server_roots: Vec::new(),
-                peers: load_peers(&dir),
+                peers: load_peers(dir),
                 clients: HashMap::new(),
                 history: Vec::new(),
                 incoming: Vec::new(),
                 pairing_ask: None,
                 error,
                 event: None,
+                selected: load_selected(dir),
             })),
-            lan: DeviceSyncLan::new(&dir),
+            lan: DeviceSyncLan::new(dir),
+            dir: dir.to_path_buf(),
         }
-    })
+    }
 }
 
 fn lock(state: &Arc<Mutex<Inner>>) -> MutexGuard<'_, Inner> {
@@ -131,6 +147,28 @@ fn lock(state: &Arc<Mutex<Inner>>) -> MutexGuard<'_, Inner> {
 impl DeviceSyncRuntime {
     fn inner(&self) -> MutexGuard<'_, Inner> {
         lock(&self.state)
+    }
+
+    /// Picks a device for the page to open (a sidebar row or a row in it).
+    /// Kept for the next run too, so a restart starts on the same device.
+    pub fn select(&self, target: &str) {
+        self.inner().selected = Some(target.to_string());
+        if let Err(error) = save_selected(&self.dir, target) {
+            log::warn!("device sync selected: {error}");
+        }
+    }
+
+    /// The device picked for the page, once: the page opens it and it is
+    /// consumed, so closing the screen does not reopen it on the next poll.
+    pub fn take_selected(&self) -> Option<String> {
+        self.inner().selected.take()
+    }
+
+    /// Drops the pick (the page went back to the device list), in memory and
+    /// in the file the next run reads.
+    pub fn clear_selected(&self) {
+        self.inner().selected = None;
+        clear_selected(&self.dir);
     }
 
     pub fn settings(&self) -> Settings {
@@ -319,13 +357,20 @@ impl DeviceSyncRuntime {
         self.inner().peers.clone()
     }
 
-    /// The paired devices with a connection open now (by address).
+    /// Everything with a connection open now: the paired devices (by
+    /// address) and the trusted ones discovery keeps connected (by device
+    /// id).
     pub fn connected(&self) -> Vec<String> {
-        self.inner().clients.keys().cloned().collect()
+        let mut connected: Vec<String> = self.inner().clients.keys().cloned().collect();
+        connected.extend(self.lan.connected());
+        connected.sort();
+        connected.dedup();
+        connected
     }
 
-    pub fn is_connected(&self, address: &str) -> bool {
-        self.inner().clients.contains_key(address)
+    /// Whether `target` (an address or a trusted device id) has a connection.
+    pub fn is_connected(&self, target: &str) -> bool {
+        self.inner().clients.contains_key(target) || self.lan.is_connected(target)
     }
 
     /// The devices connected now: the paired ones with an open client and the
@@ -347,7 +392,7 @@ impl DeviceSyncRuntime {
                 let name = if name.trim().is_empty() { address.clone() } else { name };
                 let os = &client.peer_info().os;
                 let platform = if os.trim().is_empty() { client.peer().platform.clone() } else { os.clone() };
-                add_device(&mut devices, name, platform);
+                add_device(&mut devices, name, platform, address.clone());
             }
         }
         let trusted = self.lan.trusted();
@@ -359,7 +404,7 @@ impl DeviceSyncRuntime {
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| device.chars().take(8).collect());
             let platform = self.lan.peer_info(&device).map(|info| info.os).unwrap_or_default();
-            add_device(&mut devices, name, platform);
+            add_device(&mut devices, name, platform, device);
         }
         devices.sort_by_key(|device| device.name.to_lowercase());
         devices
@@ -382,9 +427,13 @@ impl DeviceSyncRuntime {
         self.inner().server_roots.clone()
     }
 
-    /// What the open connection to `address` announced about that device.
-    pub fn client_info(&self, address: &str) -> Option<DeviceInfo> {
-        self.inner().clients.get(address).map(|client| client.peer_info().clone())
+    /// What the open connection to `target` announced about that device.
+    pub fn client_info(&self, target: &str) -> Option<DeviceInfo> {
+        self.inner()
+            .clients
+            .get(target)
+            .map(|client| client.peer_info().clone())
+            .or_else(|| self.lan.peer_info(target))
     }
 
     /// What a trusted device announced about itself: from the connection kept
@@ -564,11 +613,14 @@ impl DeviceSyncRuntime {
     }
 
     /// Runs `work` on one device's open client with no lock held (the call may
-    /// wait on the network for as long as the other device takes).
-    fn with_client<T>(&self, address: &str, work: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, String> {
-        let mut client = self.inner().clients.remove(address).ok_or_else(|| t!("Connect to the device first").to_string())?;
+    /// wait on the network for as long as the other device takes). A trusted
+    /// device's kept-open connection serves it when no paired one does.
+    fn with_client<T>(&self, target: &str, work: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, String> {
+        let Some(mut client) = self.inner().clients.remove(target) else {
+            return self.lan.with_client(target, work);
+        };
         let result = work(&mut client);
-        self.inner().clients.insert(address.to_string(), client);
+        self.inner().clients.insert(target.to_string(), client);
         result
     }
 
@@ -590,6 +642,37 @@ impl DeviceSyncRuntime {
     /// Uploads one file to `path` on the other device (it must allow writes). Blocking.
     pub fn write_file(&self, address: &str, path: &str, local: &Path) -> Result<(), String> {
         self.with_client(address, |client| client.write_file(path, local))
+    }
+
+    /// Makes one folder on the other device (it must allow writes). Blocking.
+    pub fn mkdir(&self, target: &str, path: &str) -> Result<(), String> {
+        self.with_client(target, |client| client.mkdir(path))
+    }
+
+    /// Renames one entry on the other device (it must allow writes). Blocking.
+    pub fn rename(&self, target: &str, from: &str, to: &str) -> Result<(), String> {
+        self.with_client(target, |client| client.rename(from, to))
+    }
+
+    /// Deletes one entry on the other device (it must allow writes). Blocking.
+    pub fn delete(&self, target: &str, path: &str) -> Result<(), String> {
+        self.with_client(target, |client| client.delete(path))
+    }
+
+    /// Asks one device to ring: a module message its app answers.
+    pub fn send_ring(&self, target: &str) -> Result<(), String> {
+        self.with_client(target, |client| client.send_module_sync("ring", "ring", serde_json::json!({})))
+    }
+
+    /// Sends clipboard text to one device only; 0 when it took none.
+    /// Blocking (it waits for the echo): run it off the interface thread.
+    pub fn send_clipboard_to(&self, target: &str, text: &str) -> usize {
+        let Some(mut client) = self.inner().clients.remove(target) else {
+            return self.lan.send_clipboard_to(target, text);
+        };
+        let sent = usize::from(client.send_clipboard(text).is_ok());
+        self.inner().clients.insert(target.to_string(), client);
+        sent
     }
 
     /// Sends clipboard text to every paired connection of the server and to
@@ -663,16 +746,19 @@ impl DeviceSyncRuntime {
 
 /// Adds one connected device, folding a second connection to the same device
 /// (the same name) into the first.
-fn add_device(devices: &mut Vec<ConnectedDevice>, name: String, platform: String) {
+fn add_device(devices: &mut Vec<ConnectedDevice>, name: String, platform: String, target: String) {
     let name = name.trim().to_string();
     let platform = platform.trim().to_string();
     if let Some(seen) = devices.iter_mut().find(|device| device.name.eq_ignore_ascii_case(&name)) {
         if seen.platform.is_empty() {
             seen.platform = platform;
         }
+        if seen.target.is_empty() {
+            seen.target = target;
+        }
         return;
     }
-    devices.push(ConnectedDevice { name, platform });
+    devices.push(ConnectedDevice { name, platform, target });
 }
 
 /// Keeps one text in the ring, newest first, without duplicates; returns
@@ -757,15 +843,33 @@ mod tests {
     #[test]
     fn a_device_connected_twice_is_one_row() {
         let mut devices = Vec::new();
-        add_device(&mut devices, "Galaxy A52".into(), String::new());
-        add_device(&mut devices, " galaxy a52 ".into(), "Android 15".into());
+        add_device(&mut devices, "Galaxy A52".into(), String::new(), "10.0.0.2:45800".into());
+        add_device(&mut devices, " galaxy a52 ".into(), "Android 15".into(), "0123456789abcdef".into());
         assert_eq!(
             devices,
             vec![ConnectedDevice {
                 name: "Galaxy A52".into(),
-                platform: "Android 15".into()
+                platform: "Android 15".into(),
+                target: "10.0.0.2:45800".into(),
             }]
         );
+    }
+
+    #[test]
+    fn a_picked_device_is_opened_once_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("rf-ds-selected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = DeviceSyncRuntime::open(&dir);
+        assert_eq!(runtime.take_selected(), None);
+        runtime.select("10.0.0.2:45800");
+        assert_eq!(runtime.take_selected().as_deref(), Some("10.0.0.2:45800"));
+        assert_eq!(runtime.take_selected(), None, "the page opens it once");
+        // A new runtime is the next run: it starts on the same device.
+        let restarted = DeviceSyncRuntime::open(&dir);
+        assert_eq!(restarted.take_selected().as_deref(), Some("10.0.0.2:45800"));
+        restarted.clear_selected();
+        assert_eq!(DeviceSyncRuntime::open(&dir).take_selected(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

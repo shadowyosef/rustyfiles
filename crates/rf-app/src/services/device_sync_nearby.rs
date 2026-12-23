@@ -31,18 +31,22 @@ pub fn nearby(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     }
     for (i, peer) in peers.into_iter().enumerate() {
         let known = trusted.contains(&peer.device);
-        let device = peer.device.clone();
+        let pair_device = peer.device.clone();
+        let open_device = peer.device.clone();
         let end = if known {
             div().px_2().text_xs().text_color(p.text_secondary).child(t!("Trusted")).into_any_element()
         } else {
             widgets::button(("ds-near-pair", i), t!("Pair"), false, p)
                 // One code at a time: the runtime also refuses a second.
                 .when(pairing, |button| button.opacity(0.5))
-                .on_click(cx.listener(move |v, _, window, cx| v.device_sync_pair_nearby(device.clone(), window, cx)))
+                .on_click(cx.listener(move |v, _, window, cx| v.device_sync_pair_nearby(pair_device.clone(), window, cx)))
                 .into_any_element()
         };
         let note = format!("{} · {}:{} · {}", peer.platform, peer.addr, peer.port, peer.fingerprint);
-        rows = rows.child(widgets::list_row(("ds-near", i), L::Monitor, peer.name, Some(note), Some(end), p));
+        rows = rows.child(
+            widgets::list_row(("ds-near", i), L::Monitor, peer.name, Some(note), Some(end), p)
+                .on_click(cx.listener(move |v, _, _, cx| v.device_sync_open_screen(open_device.clone(), cx))),
+        );
     }
     card(L::Monitor, t!("Nearby devices").to_string(), None, rows.into_any_element(), p)
 }
@@ -56,7 +60,8 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
         rows = rows.child(widgets::empty_state(t!("No trusted devices yet. Pair one from the list above."), p));
     }
     for (i, peer) in peers.into_iter().enumerate() {
-        let device = peer.device.clone();
+        let forget_device = peer.device.clone();
+        let open_device = peer.device.clone();
         let name = if peer.name.trim().is_empty() { short_device(&peer.device) } else { peer.name.clone() };
         let note = format!(
             "{} · {}",
@@ -64,9 +69,12 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
             if connected.contains(&peer.device) { t!("Connected") } else { t!("Not connected") }
         );
         let end = widgets::button(("ds-trust-forget", i), t!("Forget"), false, p)
-            .on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget_trusted(device.clone(), cx)));
+            .on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget_trusted(forget_device.clone(), cx)));
         let info = view.device_sync.peer_info(&peer.device);
-        let mut row = v_flex().gap_1().child(widgets::list_row(("ds-trust", i), L::ShieldCheck, name, Some(note), Some(end.into_any_element()), p));
+        let mut row = v_flex().gap_1().child(
+            widgets::list_row(("ds-trust", i), L::ShieldCheck, name, Some(note), Some(end.into_any_element()), p)
+                .on_click(cx.listener(move |v, _, _, cx| v.device_sync_open_screen(open_device.clone(), cx))),
+        );
         if let Some(info) = info {
             row = row.child(device_sync_info::block(&info, p));
         }

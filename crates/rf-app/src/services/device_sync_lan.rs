@@ -177,9 +177,29 @@ impl DeviceSyncLan {
         connected
     }
 
+    /// Whether a connection to `device` is kept open.
+    pub fn is_connected(&self, device: &str) -> bool {
+        lock(&self.inner).clients.contains_key(device)
+    }
+
+    /// Runs `work` on the kept-open connection to `device` with no lock held
+    /// (the call may wait on the network for as long as the other device takes).
+    pub fn with_client<T>(&self, device: &str, work: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, String> {
+        let mut client = lock(&self.inner).clients.remove(device).ok_or_else(|| t!("Connect to the device first").to_string())?;
+        let result = work(&mut client);
+        lock(&self.inner).clients.insert(device.to_string(), client);
+        result
+    }
+
     /// What the kept-open connection to `device` announced about it.
     pub fn peer_info(&self, device: &str) -> Option<DeviceInfo> {
         lock(&self.inner).clients.get(device).map(|client| client.peer_info().clone())
+    }
+
+    /// Sends clipboard text on the connection kept open to `device`; 1 when
+    /// it took it. Blocking (it waits for the echo).
+    pub fn send_clipboard_to(&self, device: &str, text: &str) -> usize {
+        usize::from(self.with_client(device, |client| client.send_clipboard(text)).is_ok())
     }
 
     /// Sends clipboard text on every kept-open connection; how many took it.

@@ -172,6 +172,9 @@ impl ServicesView {
         // so, its server: from a task, never in the middle of a draw.
         if view.service == "device-sync" {
             view.device_sync_open(cx);
+            // A device picked before this page existed (the sidebar, or the
+            // last run) opens its screen now.
+            view.device_sync_follow_selection(cx);
         }
         view.ensure_qr();
         if !scanned {

@@ -1,6 +1,6 @@
-//! The Device Sync page's paired devices (`peers.toml`) and the address
-//! text a user types: kept out of `device_sync_runtime` so each file has one
-//! job.
+//! The Device Sync page's paired devices (`peers.toml`), the address text a
+//! user types and the device picked last: kept out of `device_sync_runtime`
+//! so each file has one job.
 
 use std::path::Path;
 
@@ -70,6 +70,27 @@ pub fn normalize_address(text: &str) -> Result<String, String> {
     // An IPv6 host keeps its brackets: that is how a socket address reads it.
     let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
     Ok(format!("{host}:{port}"))
+}
+
+/// The device picked last, so the next run starts on the same screen.
+pub const SELECTED_FILE: &str = "device-sync-selected.txt";
+
+/// The remembered device, if the file has one.
+pub fn load_selected(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(SELECTED_FILE)).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Keeps the picked device for the next run (UTF-8, no BOM).
+pub fn save_selected(dir: &Path, target: &str) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    std::fs::write(dir.join(SELECTED_FILE), target.trim()).map_err(|error| format!("cannot write {}: {error}", dir.join(SELECTED_FILE).display()))
+}
+
+/// Forgets the picked device.
+pub fn clear_selected(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(SELECTED_FILE));
 }
 
 /// One folder of a virtual path and one name, for an upload or a download.
