@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use rf_device_sync::{
-    Client, ClipboardText, Event, ModuleState, Peer, Server, ServerHandle, Settings,
+    Client, ClipboardText, DeviceInfo, Event, ModuleState, Peer, Server, ServerHandle, Settings,
 };
 
 /// One running server with its shared folder, events and sink callbacks.
@@ -160,6 +160,60 @@ fn writes_when_allowed_and_is_refused_when_not() {
     let mut client = refused.paired("444444");
     assert!(client.write_file("shared/upload.txt", &local).is_err());
     assert!(!refused.root.join("upload.txt").exists());
+}
+
+#[test]
+fn a_paired_client_reads_writes_and_exchanges_clipboard_and_info() {
+    let fixture = Fixture::start(true, true, "135790");
+    let mut client = fixture.paired("135790");
+
+    // Read: the paired client lists the server's shared folder.
+    let names: Vec<String> = client
+        .list("shared")
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert!(names.contains(&"hello.txt".to_string()));
+
+    // Write (allow_write is on): a file from the client lands on the server.
+    let local = fixture._dir.path().join("upload.txt");
+    fs::write(&local, b"two-way").unwrap();
+    client
+        .write_file("shared/incoming/upload.txt", &local)
+        .unwrap();
+    assert_eq!(
+        fs::read(fixture.root.join("incoming").join("upload.txt")).unwrap(),
+        b"two-way"
+    );
+
+    // Clipboard, both ways.
+    client.send_clipboard("from client").unwrap();
+    assert_eq!(fixture.clips(), [ClipboardText::new("from client", false)]);
+    assert_eq!(fixture.handle.send_clipboard("from server"), 1);
+    assert_eq!(
+        client.recv_clipboard().unwrap(),
+        ClipboardText::new("from server", false)
+    );
+
+    // Device info, both ways: the client knows the server from its greeting...
+    let server_info = client.peer_info();
+    assert_eq!(server_info.model, "test-server");
+    assert_eq!(server_info.os, std::env::consts::OS);
+    assert!(server_info.allows(DeviceInfo::READ));
+    assert!(server_info.allows(DeviceInfo::WRITE));
+    assert!(server_info.allows(DeviceInfo::CLIPBOARD));
+    // ...and the server's pairing event carried the client's.
+    let ask = fixture
+        .events()
+        .into_iter()
+        .find(|event| matches!(event, Event::PairingRequest { .. }))
+        .expect("the pairing request");
+    let Event::PairingRequest { peer, .. } = ask else {
+        unreachable!()
+    };
+    assert_eq!(peer.info.model, "test-client");
+    assert_eq!(peer.info.os, std::env::consts::OS);
 }
 
 #[test]
@@ -326,4 +380,27 @@ fn the_server_starts_with_the_app_unless_stopped() {
         .expect("it starts");
     assert_ne!(some.port(), 0);
     some.stop();
+}
+
+#[test]
+fn an_idle_client_polls_a_pushed_clipboard_without_waiting() {
+    let fixture = Fixture::start(false, true, "777777");
+    let mut client = fixture.paired("777777");
+    // The server pushes with no request from the client...
+    assert_eq!(fixture.handle.send_clipboard("pushed"), 1);
+    // ...and the client reads it without blocking (the data may still be in
+    // flight on the loopback, so retry a moment).
+    let mut clips = Vec::new();
+    for _ in 0..100 {
+        clips = client.poll().unwrap();
+        if !clips.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(clips, vec![ClipboardText::new("pushed", false)]);
+    // Nothing left: a second poll returns at once with nothing.
+    assert!(client.poll().unwrap().is_empty());
+    // The ring kept it for the page.
+    assert_eq!(client.clipboard_history()[0].text, "pushed");
 }

@@ -24,22 +24,93 @@ pub const CHUNK: usize = 64 * 1024;
 /// generous for entry lists while still bounding what a peer can make us hold.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
 
+/// What one device is and can do, exchanged in the greeting so each side can
+/// show the other's storage, battery and permissions.
+///
+/// Every field has a default: an older peer that sends none still connects,
+/// and a newer peer may send fields an older one ignores.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceInfo {
+    /// The device's model or name ("Pixel 8", "ThinkPad").
+    pub model: String,
+    /// The operating system ("Android 15", "Windows 11").
+    pub os: String,
+    /// Free space on the shared storage, in bytes (0 when unknown).
+    pub storage_free: u64,
+    /// Total space on the shared storage, in bytes (0 when unknown).
+    pub storage_total: u64,
+    /// Battery charge, 0-100 (0 when unknown); [`set_battery`](Self::set_battery)
+    /// keeps it in range.
+    pub battery: u8,
+    /// Is the battery charging?
+    pub charging: bool,
+    /// The network in use ("Wi-Fi", "Ethernet").
+    pub network: String,
+    /// Seconds since the device started.
+    pub uptime_secs: u64,
+    /// What this side allows a paired peer to do: [`READ`](Self::READ),
+    /// [`WRITE`](Self::WRITE), [`CLIPBOARD`](Self::CLIPBOARD).
+    pub permissions: Vec<String>,
+}
+
+impl DeviceInfo {
+    /// A permission: the peer may list and read the shared folders.
+    pub const READ: &'static str = "read";
+    /// A permission: the peer may write into the shared folders.
+    pub const WRITE: &'static str = "write";
+    /// A permission: the peer may exchange clipboard text.
+    pub const CLIPBOARD: &'static str = "clipboard";
+
+    /// The info an app can state without asking the system: its own name and
+    /// platform. Everything else stays at its default (unknown).
+    pub fn basic(name: impl Into<String>, platform: impl Into<String>) -> Self {
+        Self {
+            model: name.into(),
+            os: platform.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the battery charge, clamped to 0-100.
+    pub fn set_battery(&mut self, percent: u8) {
+        self.battery = percent.min(100);
+    }
+
+    /// Does this side allow `permission`?
+    pub fn allows(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|allowed| allowed == permission)
+    }
+}
+
 /// Who is on the other end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
     pub name: String,
     pub platform: String,
     pub version: String,
+    /// What the device is and can do; an older peer sends none.
+    #[serde(default)]
+    pub info: DeviceInfo,
 }
 
 impl Peer {
-    /// This device, named by its settings.
+    /// This device, named by its settings, with the basic info filled in.
     pub fn local(name: impl Into<String>) -> Self {
+        let name = name.into();
+        let platform = std::env::consts::OS.to_string();
         Self {
-            name: name.into(),
-            platform: std::env::consts::OS.to_string(),
+            info: DeviceInfo::basic(name.clone(), platform.clone()),
+            name,
+            platform,
             version: env!("CARGO_PKG_VERSION").to_string(),
         }
+    }
+
+    /// The same peer with the app's fuller device info (storage, battery...).
+    pub fn with_info(mut self, info: DeviceInfo) -> Self {
+        self.info = info;
+        self
     }
 }
 
@@ -361,6 +432,50 @@ mod tests {
             assert_eq!(recv(&mut input).unwrap().as_ref(), Some(message));
         }
         assert_eq!(recv(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn an_older_hello_without_info_still_connects() {
+        let line = r#"{"t":"Hello","d":{"name":"old","platform":"linux","version":"0.1.0"}}"#;
+        let Message::Hello(peer) = serde_json::from_str(line).unwrap() else {
+            panic!("expected a Hello");
+        };
+        assert_eq!(peer.name, "old");
+        assert_eq!(peer.info, DeviceInfo::default());
+
+        // And the other way: a new peer's info reaches an old field set.
+        let info = DeviceInfo {
+            model: "Pixel 8".into(),
+            os: "Android 15".into(),
+            storage_free: 1_000,
+            storage_total: 4_000,
+            battery: 80,
+            charging: true,
+            network: "Wi-Fi".into(),
+            uptime_secs: 42,
+            permissions: vec![DeviceInfo::READ.into(), DeviceInfo::WRITE.into()],
+        };
+        let peer = Peer::local("phone").with_info(info.clone());
+        let json = serde_json::to_string(&Message::Hello(peer)).unwrap();
+        let Message::Hello(back) = serde_json::from_str(&json).unwrap() else {
+            panic!("expected a Hello");
+        };
+        assert_eq!(back.info, info);
+        assert!(back.info.allows(DeviceInfo::WRITE));
+        assert!(!back.info.allows(DeviceInfo::CLIPBOARD));
+    }
+
+    #[test]
+    fn basic_info_and_battery() {
+        let mut info = DeviceInfo::basic("laptop", "windows");
+        assert_eq!(info.model, "laptop");
+        assert_eq!(info.os, "windows");
+        assert_eq!(info.battery, 0);
+        assert!(info.permissions.is_empty());
+        info.set_battery(250);
+        assert_eq!(info.battery, 100, "a battery stays 0-100");
+        info.set_battery(55);
+        assert_eq!(info.battery, 55);
     }
 
     #[test]

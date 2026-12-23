@@ -13,6 +13,7 @@ use crate::prompt::{self, Button, Kind};
 use crate::t;
 use crate::theme::Palette;
 
+use super::device_sync_info;
 use super::device_sync_lan::PairingCode;
 use super::device_sync_page::card;
 use super::view::ServicesView;
@@ -64,7 +65,12 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
         );
         let end = widgets::button(("ds-trust-forget", i), t!("Forget"), false, p)
             .on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget_trusted(device.clone(), cx)));
-        rows = rows.child(widgets::list_row(("ds-trust", i), L::ShieldCheck, name, Some(note), Some(end.into_any_element()), p));
+        let info = view.device_sync.peer_info(&peer.device);
+        let mut row = v_flex().gap_1().child(widgets::list_row(("ds-trust", i), L::ShieldCheck, name, Some(note), Some(end.into_any_element()), p));
+        if let Some(info) = info {
+            row = row.child(device_sync_info::block(&info, p));
+        }
+        rows = rows.child(row);
     }
     card(L::ShieldCheck, t!("Trusted devices").to_string(), None, rows.into_any_element(), p)
 }

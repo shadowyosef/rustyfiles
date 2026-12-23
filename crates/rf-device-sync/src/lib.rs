@@ -28,14 +28,16 @@ mod history;
 mod identity;
 mod incoming;
 mod modules;
+mod mutual;
 mod pairing;
 mod paths;
+mod peers;
 mod session;
 
 pub use client::Client;
 pub use discovery::{Beacon, Discovery, PeerInfo};
 pub use logs::LogEntry;
-pub use proto::{ClipboardText, Entry, Message, ModuleState, Peer, Root};
+pub use proto::{ClipboardText, DeviceInfo, Entry, Message, ModuleState, Peer, Root};
 pub use server::{Event, ModuleSyncHandler, Server, ServerHandle};
 pub use settings::Settings;
 pub use trust::{SharedTrust, TrustStore, TrustedPeer};

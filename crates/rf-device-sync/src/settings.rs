@@ -36,6 +36,11 @@ pub struct Settings {
     pub pairing_enabled: bool,
     /// Start the server with the app? The user can stop it for this run.
     pub server_auto_start: bool,
+    /// What this device is (storage, battery, the network...), for the
+    /// greeting. The app fills it before starting the server; it is not
+    /// saved: the machine's state is read again every run.
+    #[serde(skip)]
+    pub info: crate::proto::DeviceInfo,
 }
 
 impl Default for Settings {
@@ -50,6 +55,7 @@ impl Default for Settings {
             device: String::new(),
             pairing_enabled: false,
             server_auto_start: true,
+            info: crate::proto::DeviceInfo::default(),
         }
     }
 }
@@ -92,6 +98,20 @@ impl Settings {
     /// The short readable fingerprint shown to the user.
     pub fn fingerprint(&self) -> String {
         crate::identity::fingerprint(&self.device)
+    }
+
+    /// What a paired peer may do here, as the greeting announces it: reading
+    /// the shared folders is always allowed, writing and the clipboard only
+    /// when the user turned them on.
+    pub fn permissions(&self) -> Vec<String> {
+        let mut permissions = vec![crate::proto::DeviceInfo::READ.to_string()];
+        if self.allow_write {
+            permissions.push(crate::proto::DeviceInfo::WRITE.to_string());
+        }
+        if self.allow_clipboard {
+            permissions.push(crate::proto::DeviceInfo::CLIPBOARD.to_string());
+        }
+        permissions
     }
 
     /// Writes `<dir>/device-sync.toml` as UTF-8 (no BOM), creating `dir`.
@@ -144,6 +164,7 @@ mod tests {
             device: "0123456789abcdef0123456789abcdef".into(),
             pairing_enabled: true,
             server_auto_start: false,
+            info: crate::proto::DeviceInfo::default(),
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), settings);
@@ -176,6 +197,36 @@ mod tests {
         assert_eq!(settings.device.len(), 32);
         assert!(!settings.pairing_enabled);
         assert!(settings.server_auto_start);
+    }
+
+    #[test]
+    fn permissions_follow_the_switches() {
+        use crate::proto::DeviceInfo;
+        let mut settings = Settings::default();
+        assert_eq!(settings.permissions(), vec![DeviceInfo::READ.to_string()]);
+        settings.allow_write = true;
+        assert_eq!(
+            settings.permissions(),
+            vec![DeviceInfo::READ.to_string(), DeviceInfo::WRITE.to_string()]
+        );
+        settings.allow_clipboard = true;
+        assert_eq!(
+            settings.permissions(),
+            vec![
+                DeviceInfo::READ.to_string(),
+                DeviceInfo::WRITE.to_string(),
+                DeviceInfo::CLIPBOARD.to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn the_device_info_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.info = crate::proto::DeviceInfo::basic("laptop", "windows");
+        settings.save(dir.path()).unwrap();
+        assert_eq!(Settings::load(dir.path()).unwrap().info, crate::proto::DeviceInfo::default());
     }
 
     #[test]

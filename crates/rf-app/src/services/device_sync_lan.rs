@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rf_device_sync::autoconnect::{self, Attempt};
 use rf_device_sync::discovery::{Discovery, PeerInfo};
 use rf_device_sync::trust::{self, SharedTrust, TrustedPeer};
-use rf_device_sync::{Client, Peer};
+use rf_device_sync::{Client, ClipboardText, DeviceInfo, Peer};
 
 use crate::t;
 
@@ -177,6 +177,39 @@ impl DeviceSyncLan {
         connected
     }
 
+    /// What the kept-open connection to `device` announced about it.
+    pub fn peer_info(&self, device: &str) -> Option<DeviceInfo> {
+        lock(&self.inner).clients.get(device).map(|client| client.peer_info().clone())
+    }
+
+    /// Sends clipboard text on every kept-open connection; how many took it.
+    /// Blocking (each waits for its echo): run it off the interface thread.
+    pub fn send_clipboard(&self, text: &str) -> usize {
+        let clients: Vec<(String, Client)> = std::mem::take(&mut lock(&self.inner).clients).into_iter().collect();
+        let mut sent = 0;
+        for (device, mut client) in clients {
+            if client.send_clipboard(text).is_ok() {
+                sent += 1;
+            }
+            lock(&self.inner).clients.insert(device, client);
+        }
+        sent
+    }
+
+    /// The clipboard rings of the kept-open connections, for the page's history.
+    pub fn clipboard_rings(&self) -> Vec<Vec<ClipboardText>> {
+        lock(&self.inner).clients.values().map(Client::clipboard_history).collect()
+    }
+
+    /// Reads what the kept-open connections already received (a clipboard
+    /// push arrives while this side is idle), without blocking.
+    pub fn poll_clients(&self) {
+        let mut inner = lock(&self.inner);
+        for client in inner.clients.values_mut() {
+            let _ = client.poll();
+        }
+    }
+
     /// The code waiting for Approve / Reject, if any.
     pub fn pairing(&self) -> Option<PairingCode> {
         lock(&self.inner).pairing.clone()
@@ -195,7 +228,7 @@ impl DeviceSyncLan {
     /// authenticated connection open. The dialog's answer comes from
     /// [`answer_pairing`](Self::answer_pairing); blocking, so the page runs
     /// it in the background.
-    pub fn pair(&self, device: &str, local_device: &str, local_name: &str) -> Result<TrustedPeer, String> {
+    pub fn pair(&self, device: &str, local_device: &str, local: &Peer) -> Result<TrustedPeer, String> {
         let (addr, name) = {
             let inner = lock(&self.inner);
             let info = inner
@@ -219,7 +252,7 @@ impl DeviceSyncLan {
             });
             inner.answer = Some(sender);
         }
-        let result = Client::connect(addr, Peer::local(local_name)).and_then(|mut client| {
+        let result = Client::connect(addr, local.clone()).and_then(|mut client| {
             let trusted = client.pair_mutual(local_device, &trust, |code| {
                 log::info!("device sync: pairing code {code} made; waiting for the user");
                 {
@@ -272,14 +305,14 @@ impl DeviceSyncLan {
 
     /// Connects to every trusted device discovery hears and keeps the
     /// clients open (`auto_connect_due` must have said yes). Blocking.
-    pub fn auto_connect(&self, local_name: &str) {
+    pub fn auto_connect(&self, local: &Peer) {
         let trust = self.trust();
         let mut connected = lock(&self.inner).connected.clone();
         let result = {
             let mut guard = lock(&self.discovery);
             match guard.as_mut() {
                 Some(discovery) => {
-                    autoconnect::auto_connect(discovery, &trust, &Peer::local(local_name), &mut connected)
+                    autoconnect::auto_connect(discovery, &trust, local, &mut connected)
                 }
                 // No discovery this run: nothing to connect to.
                 None => Ok(Vec::new()),
@@ -309,13 +342,13 @@ impl DeviceSyncLan {
 
     /// Forgets a trusted device here and tells it, so it forgets us too when
     /// it is reachable. Blocking: the page runs it in the background.
-    pub fn unpair(&self, device: &str, local_device: &str, local_name: &str) -> Result<bool, String> {
+    pub fn unpair(&self, device: &str, local_device: &str, local: &Peer) -> Result<bool, String> {
         let trust = self.trust();
         let removed = {
             let mut guard = lock(&self.discovery);
             match guard.as_mut() {
                 Some(discovery) => {
-                    autoconnect::unpair(discovery, &trust, local_device, &Peer::local(local_name), device)
+                    autoconnect::unpair(discovery, &trust, local_device, local, device)
                 }
                 // No discovery this run: the local entry still goes.
                 None => trust::remove(&trust, device).map(|entry| entry.is_some()),
@@ -418,7 +451,7 @@ mod tests {
         assert!(!lan.auto_connect_due(), "one run at a time, and five seconds apart");
         // Finishing the run (no discovery: it ends at once) lets the next
         // one wait for its five seconds.
-        lan.auto_connect("test");
+        lan.auto_connect(&Peer::local("test"));
         assert!(!lan.auto_connect_due());
     }
 

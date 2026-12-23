@@ -169,6 +169,35 @@ fn mutual_pairing_with_both_approvals_trusts_each_side_and_keeps_the_client() {
 }
 
 #[test]
+fn a_paired_device_info_is_kept_by_device() {
+    let server = Fixture::start(true);
+    let (_dir, client_trust, _client_token) = client_trust();
+    let (client, result) = pair_both_ways(&server, client_trust, |_| true);
+    result.unwrap();
+    server.wait_event(|event| matches!(event, Event::Paired { .. }));
+
+    let info = server.handle.peer_info(DEVICE).expect("the client's info");
+    assert_eq!(info.model, "phone");
+    assert_eq!(info.os, std::env::consts::OS);
+    assert_eq!(
+        server.handle.peer_infos(),
+        vec![(DEVICE.to_string(), info.clone())]
+    );
+
+    // The ask event carried the same info before the pairing finished...
+    let Event::PairingAsk { peer, .. } =
+        server.wait_event(|event| matches!(event, Event::PairingAsk { .. }))
+    else {
+        panic!("expected a pairing ask");
+    };
+    assert_eq!(peer.info, info);
+    // ...and the client knows the server from its greeting.
+    assert_eq!(client.peer_info().model, "server");
+    assert!(!client.peer_info().os.is_empty());
+    assert!(client.peer_info().allows(rf_device_sync::DeviceInfo::READ));
+}
+
+#[test]
 fn the_ask_reaches_the_peer_before_the_initiator_answers() {
     let server = Fixture::start(true);
     let (_dir, client_trust, _client_token) = client_trust();
@@ -336,4 +365,6 @@ fn a_saved_trust_authorizes_its_token_after_a_restart() {
     let mut client = Client::connect(("127.0.0.1", handle.port()), Peer::local("phone")).unwrap();
     client.auth("peer-token").unwrap();
     assert_eq!(handle.trusted()[0].name, "phone");
+    // The token names the device, so its greeting's info is kept under it.
+    assert_eq!(handle.peer_info("peer").unwrap().model, "phone");
 }

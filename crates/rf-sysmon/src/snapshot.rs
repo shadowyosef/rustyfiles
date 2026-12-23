@@ -126,6 +126,20 @@ pub fn percent(used: u64, total: u64) -> f32 {
     if total == 0 { 0. } else { used as f32 / total as f32 * 100. }
 }
 
+/// Seconds since the machine started, 0 when the system does not say.
+pub fn uptime_secs() -> u64 {
+    System::uptime().unwrap_or(0)
+}
+
+/// Free and total bytes of all the disks, one reading (what Device Sync
+/// announces to the other side). (0, 0) when the disks cannot be read.
+pub fn storage() -> (u64, u64) {
+    let Ok(disks) = Disks::new_with_refreshed_list() else { return (0, 0) };
+    disks.iter().fold((0u64, 0u64), |(free, total), disk| {
+        (free.saturating_add(disk.available_space()), total.saturating_add(disk.total_space()))
+    })
+}
+
 /// Bytes a second as a short text ("820 KB/s").
 pub fn rate(bytes_per_sec: f64) -> String {
     let v = bytes_per_sec.max(0.);
@@ -148,6 +162,12 @@ mod tests {
     fn percentages_never_divide_by_zero() {
         assert_eq!(percent(0, 0), 0.);
         assert_eq!(percent(1, 4), 25.);
+    }
+
+    #[test]
+    fn storage_never_reports_more_free_than_total() {
+        let (free, total) = storage();
+        assert!(free <= total);
     }
 
     #[test]

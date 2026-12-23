@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use rf_device_sync::trust::TrustedPeer;
-use rf_device_sync::{Client, ClipboardText, Entry, Event, Peer, PeerInfo, Root, Server, ServerHandle, Settings};
+use rf_device_sync::{Client, ClipboardText, DeviceInfo, Entry, Event, PeerInfo, Root, Server, ServerHandle, Settings};
 
 use crate::t;
 
@@ -200,7 +200,13 @@ impl DeviceSyncRuntime {
             }
             inner.starting = true;
         }
-        let settings = self.settings();
+        let settings = {
+            let mut settings = self.settings();
+            // The greeting announces the machine as it is now, and the
+            // switches this start enforces.
+            settings.info = super::device_sync_this::info(&settings);
+            settings
+        };
         // The same trust store the LAN side reads, so a pairing saved by
         // either thread is accepted by the server at once.
         let trust = self.lan.trust();
@@ -280,6 +286,19 @@ impl DeviceSyncRuntime {
         self.inner().clients.contains_key(address)
     }
 
+    /// What the open connection to `address` announced about that device.
+    pub fn client_info(&self, address: &str) -> Option<DeviceInfo> {
+        self.inner().clients.get(address).map(|client| client.peer_info().clone())
+    }
+
+    /// What a trusted device announced about itself: from the connection kept
+    /// open to it, or from the server it connected to. Keyed by device id.
+    pub fn peer_info(&self, device: &str) -> Option<DeviceInfo> {
+        self.lan
+            .peer_info(device)
+            .or_else(|| self.inner().server.as_ref().and_then(|server| server.peer_info(device)))
+    }
+
     /// The devices discovery hears now.
     pub fn nearby(&self) -> Vec<PeerInfo> {
         self.lan.nearby()
@@ -317,7 +336,7 @@ impl DeviceSyncRuntime {
 
     /// Connects to trusted devices found nearby; blocking.
     pub fn auto_connect(&self) {
-        self.lan.auto_connect(&self.settings().name)
+        self.lan.auto_connect(&super::device_sync_this::peer(&self.settings()))
     }
 
     /// The code waiting for the user, from this device's pairing or one the
@@ -357,7 +376,7 @@ impl DeviceSyncRuntime {
             .iter()
             .find(|info| info.device == device)
             .map(|info| info.socket_addr().to_string());
-        let trusted = self.lan.pair(device, &local, &settings.name).map_err(|error| {
+        let trusted = self.lan.pair(device, &local, &super::device_sync_this::peer(&settings)).map_err(|error| {
             if error == "the user rejected" {
                 t!("Pairing rejected").to_string()
             } else {
@@ -389,7 +408,7 @@ impl DeviceSyncRuntime {
     pub fn unpair_trusted(&self, device: &str) -> Result<bool, String> {
         let mut settings = self.settings();
         let local = settings.ensure_device()?;
-        self.lan.unpair(device, &local, &settings.name)
+        self.lan.unpair(device, &local, &super::device_sync_this::peer(&settings))
     }
 
     /// Connects, pairs with the PIN the other device shows, and keeps the
@@ -401,8 +420,8 @@ impl DeviceSyncRuntime {
         if pin.is_empty() {
             return Err(t!("The PIN is needed").to_string());
         }
-        let name = self.settings().name;
-        let mut client = Client::connect(address.as_str(), Peer::local(name))?;
+        let settings = self.settings();
+        let mut client = Client::connect(address.as_str(), super::device_sync_this::peer(&settings))?;
         let peer = client.pair(pin)?;
         let token = client.token().ok_or_else(|| t!("The pairing gave no token").to_string())?.to_string();
         let device = PairedDevice { name: peer.name, address: address.clone(), token };
@@ -421,12 +440,12 @@ impl DeviceSyncRuntime {
 
     /// Opens a connection to a paired device with its saved token. Blocking.
     pub fn connect(&self, address: &str) -> Result<(), String> {
-        let (device, name) = {
+        let (device, settings) = {
             let inner = self.inner();
             let device = inner.peers.iter().find(|saved| saved.address == address).cloned().ok_or_else(|| t!("Unknown device").to_string())?;
-            (device, inner.settings.name.clone())
+            (device, inner.settings.clone())
         };
-        let mut client = Client::connect(device.address.as_str(), Peer::local(name))?;
+        let mut client = Client::connect(device.address.as_str(), super::device_sync_this::peer(&settings))?;
         client.auth(&device.token)?;
         // A pairing in the same run may have left another client: replace it.
         self.inner().clients.insert(device.address, client);
@@ -485,6 +504,9 @@ impl DeviceSyncRuntime {
             let inner = self.inner();
             inner.server.as_ref().map(|server| server.send_clipboard(text)).unwrap_or(0)
         };
+        // The connections kept open by discovery and pairing are the other
+        // direction, and are as much a paired device as the ones opened here.
+        sent += self.lan.send_clipboard(text);
         let clients: Vec<(String, Client)> = self.inner().clients.drain().collect();
         for (address, mut client) in clients {
             if client.send_clipboard(text).is_ok() {
@@ -501,13 +523,26 @@ impl DeviceSyncRuntime {
         std::mem::take(&mut self.inner().incoming)
     }
 
+    /// Reads what the idle connections already received (a clipboard push
+    /// arrives while this side is idle), without blocking. The page does it
+    /// before reading the history, which queues what is new.
+    pub fn poll_clients(&self) {
+        {
+            let mut inner = self.inner();
+            for client in inner.clients.values_mut() {
+                let _ = client.poll();
+            }
+        }
+        self.lan.poll_clients();
+    }
+
     /// The last 20 clipboard texts, newest first, including what the open
     /// clients received (their rings are read here, a short lock each). A text
     /// new to the ring is queued for the page too, so the clipboard switch
     /// reaches what a client received as well as what the server did.
     pub fn clipboard_history(&self) -> Vec<ClipboardText> {
+        let mut rings: Vec<Vec<ClipboardText>> = self.lan.clipboard_rings();
         let mut inner = self.inner();
-        let mut rings: Vec<Vec<ClipboardText>> = Vec::new();
         if let Some(server) = &inner.server {
             rings.push(server.clipboard_history());
         }

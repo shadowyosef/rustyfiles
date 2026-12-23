@@ -6,6 +6,8 @@
 //! does the blocking calls. The 500 ms poll in `view` calls [`refresh`], so a
 //! pairing or a clipboard that arrives from another thread shows by itself.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +17,7 @@ use rf_device_sync::{ClipboardText, Entry, PeerInfo, Root, TrustedPeer};
 use crate::t;
 use crate::theme::{self, Palette};
 
+use super::device_sync_info;
 use super::device_sync_lan::PairingCode;
 use super::device_sync_nearby;
 use super::device_sync_runtime::{self, DeviceSyncRuntime, PairedDevice};
@@ -46,8 +49,11 @@ pub struct DeviceSyncUi {
     pub entries: Vec<Entry>,
     pub loading: bool,
     pub history: Vec<ClipboardText>,
-    /// Put a text received from a device into the clipboard (off by default).
-    pub receive_clipboard: bool,
+    /// The last text put in (or taken from) the OS clipboard: the once-a-second
+    /// poll skips it instead of sending it back.
+    pub last_clipboard: Option<String>,
+    /// When the clipboard was last read.
+    pub last_clip_poll: Option<Instant>,
 }
 
 impl DeviceSyncUi {
@@ -81,6 +87,7 @@ impl DeviceSyncUi {
 /// Returns whether anything changed, so the poll repaints only then.
 pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -> bool {
     let runtime = view.device_sync.clone();
+    let settings = runtime.settings();
     let running = runtime.is_running();
     let address = runtime.address();
     let pin = runtime.pin();
@@ -90,6 +97,9 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
     let trusted = runtime.trusted();
     let auto_connected = runtime.auto_connected();
     let pairing = runtime.pairing();
+    // What an idle connection received (the clipboard) is read first: the
+    // history below queues it for the page.
+    runtime.poll_clients();
     // (the history first: reading the clients' rings may queue new texts)
     let history = runtime.clipboard_history();
     let incoming = runtime.take_incoming();
@@ -113,10 +123,19 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
 
     let mut changed = lan_changed;
     let mut apply: Vec<String> = Vec::new();
+    let mut poll_now = false;
     {
         let ui = &mut view.device_sync_ui;
-        if ui.receive_clipboard {
+        // With clipboard exchange on, both ways run by themselves: a text
+        // received is put in the clipboard, and a text copied here is sent.
+        if settings.allow_clipboard {
             apply = incoming.into_iter().map(|item| item.text).collect();
+            // One read a second while the page runs: the OS clipboard has no
+            // change event to wait on.
+            poll_now = ui.last_clip_poll.is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
+        } else {
+            // Turned off and on again: the next read is a baseline again.
+            ui.last_clip_poll = None;
         }
         changed |= set(&mut ui.running, running);
         changed |= set(&mut ui.address, address);
@@ -140,7 +159,29 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
         }
     }
     for text in apply {
+        // The received text is the clipboard now: the poll must not send it back.
+        view.device_sync_ui.last_clipboard = Some(text.clone());
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+    if poll_now {
+        let first = view.device_sync_ui.last_clip_poll.is_none();
+        view.device_sync_ui.last_clip_poll = Some(Instant::now());
+        let text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+        if first {
+            // The first read is only the baseline: opening the page never
+            // sends what was copied before it.
+            view.device_sync_ui.last_clipboard = text;
+        } else if let Some(text) = text {
+            let new = clipboard_is_new(view.device_sync_ui.last_clipboard.as_deref(), &text);
+            if new {
+                view.device_sync_ui.last_clipboard = Some(text.clone());
+                let runtime = view.device_sync.clone();
+                cx.spawn(async move |_this, cx| {
+                    cx.background_executor().spawn(async move { runtime.send_clipboard(&text) }).await;
+                })
+                .detach();
+            }
+        }
     }
     if let Some(event) = event {
         view.notice = Some(event);
@@ -160,6 +201,12 @@ fn set<T: PartialEq + Clone>(slot: &mut T, new: T) -> bool {
     }
     *slot = new;
     true
+}
+
+/// Whether a clipboard text is worth sending: it has text and is not the one
+/// applied (or sent) last, which would only echo it back.
+fn clipboard_is_new(last: Option<&str>, text: &str) -> bool {
+    !text.is_empty() && last != Some(text)
 }
 
 pub fn render(view: &mut ServicesView, p: &Palette, window: &mut Window, cx: &mut Context<ServicesView>) -> AnyElement {
@@ -240,6 +287,7 @@ fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
     let address = view.device_sync_ui.address.clone();
     let pin = view.device_sync_ui.pin.clone();
     let running = view.device_sync_ui.running;
+    let allow_write = settings.allow_write;
     let allow_clipboard = settings.allow_clipboard;
     let folders = settings.roots.len();
     let copy = address.clone();
@@ -263,6 +311,10 @@ fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
                 .text_color(p.text_secondary)
                 .child(format!("{}: {folders}", t!("Shared folders")))
                 .when(running && !pin.is_empty(), |row| row.child(format!("{}: {pin}", t!("PIN")))),
+        )
+        .child(
+            widgets::switch_row("ds-allow-write", allow_write, t!("Let paired devices write into the shared folders").to_string(), p)
+                .on_click(cx.listener(|v, _, _, cx| v.device_sync_toggle_allow_write(cx))),
         )
         .child(
             widgets::switch_row("ds-allow-clip", allow_clipboard, t!("Let paired devices exchange clipboard text with me").to_string(), p)
@@ -299,7 +351,12 @@ fn devices(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>)
             .child(widgets::icon_button(("ds-forget", i), L::X, "Forget", p).on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget(forget.clone(), cx))))
             .into_any_element();
         let note = format!("{} · {}", device.address, if on { t!("Connected") } else { t!("Not connected") });
-        rows = rows.child(widgets::list_row(("ds-peer", i), L::Monitor, device.name, Some(note), Some(end), p));
+        let info = if on { view.device_sync.client_info(&device.address) } else { None };
+        let mut row = v_flex().gap_1().child(widgets::list_row(("ds-peer", i), L::Monitor, device.name, Some(note), Some(end), p));
+        if let Some(info) = info {
+            row = row.child(device_sync_info::block(&info, p));
+        }
+        rows = rows.child(row);
     }
     let add = widgets::button("ds-add", t!("Add device"), false, p).on_click(cx.listener(|v, _, window, cx| v.device_sync_add(window, cx)));
     card(L::Monitor, t!("Devices").to_string(), Some(add.into_any_element()), rows.into_any_element(), p)
@@ -359,17 +416,19 @@ fn open_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
     let end = h_flex().gap_1().children(upload).child(
         widgets::icon_button("ds-browse-x", L::X, "Close", p).on_click(cx.listener(|v, _, _, cx| v.device_sync_close(cx))),
     );
-    let body = v_flex()
+    let mut body = v_flex()
         .gap_2()
         .child(crumbs)
-        .child(div().text_xs().text_color(p.text_tertiary).truncate().child(address))
-        .child(rows)
-        .into_any_element();
-    card(L::Folder, name, Some(end.into_any_element()), body, p)
+        .child(div().text_xs().text_color(p.text_tertiary).truncate().child(address.clone()));
+    if let Some(info) = view.device_sync.client_info(&address) {
+        body = body.child(device_sync_info::block(&info, p));
+    }
+    body = body.child(rows);
+    card(L::Folder, name, Some(end.into_any_element()), body.into_any_element(), p)
 }
 
 fn clipboard(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
-    let receive = view.device_sync_ui.receive_clipboard;
+    let allow_clipboard = view.device_sync.settings().allow_clipboard;
     let history = view.device_sync_ui.history.clone();
     let mut rows = v_flex().gap_1();
     if history.is_empty() {
@@ -397,10 +456,9 @@ fn clipboard(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView
                 .gap_2()
                 .items_center()
                 .child(widgets::button("ds-send-clip", t!("Send clipboard"), false, p).on_click(cx.listener(|v, _, _, cx| v.device_sync_send_clipboard(cx))))
-                .child(
-                    widgets::switch_row("ds-recv-clip", receive, t!("Put received texts in the clipboard").to_string(), p)
-                        .on_click(cx.listener(|v, _, _, cx| v.device_sync_toggle_receive(cx))),
-                ),
+                .when(!allow_clipboard, |row| {
+                    row.child(div().text_xs().text_color(p.text_secondary).child(t!("Clipboard exchange is off in the settings.")))
+                }),
         )
         .child(rows)
         .into_any_element();
@@ -481,7 +539,7 @@ pub(super) fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf
 
 #[cfg(test)]
 mod tests {
-    use super::{free_path, human_size, set, shown_text};
+    use super::{clipboard_is_new, free_path, human_size, set, shown_text};
     use rf_device_sync::ClipboardText;
 
     #[test]
@@ -506,6 +564,14 @@ mod tests {
         assert!(!set(&mut slot, 1));
         assert!(set(&mut slot, 2));
         assert_eq!(slot, 2);
+    }
+
+    #[test]
+    fn only_a_new_clipboard_text_is_sent() {
+        assert!(clipboard_is_new(None, "hello"));
+        assert!(!clipboard_is_new(Some("hello"), "hello"), "the last applied text is not sent back");
+        assert!(clipboard_is_new(Some("hello"), "other"));
+        assert!(!clipboard_is_new(None, ""), "an empty clipboard has nothing to send");
     }
 
     #[test]

@@ -104,11 +104,21 @@ impl ServicesView {
         );
     }
 
+    pub(super) fn device_sync_toggle_allow_write(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_toggle_permission(cx, |settings| settings.allow_write = !settings.allow_write);
+    }
+
     pub(super) fn device_sync_toggle_allow_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_toggle_permission(cx, |settings| settings.allow_clipboard = !settings.allow_clipboard);
+    }
+
+    /// Flips one permission switch and saves it: the running server keeps what
+    /// it started with (the page says so), the next start enforces the new one.
+    fn device_sync_toggle_permission(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut rf_device_sync::Settings)) {
         let runtime = self.device_sync.clone();
         let mut settings = runtime.settings();
-        settings.allow_clipboard = !settings.allow_clipboard;
-        log::info!("device sync: clipboard exchange set to {}", settings.allow_clipboard);
+        change(&mut settings);
+        log::info!("device sync: write {} clipboard {}", settings.allow_write, settings.allow_clipboard);
         match runtime.save_settings(settings) {
             Ok(()) => {
                 self.notice = Some(if self.device_sync_ui.running {
@@ -302,13 +312,10 @@ impl ServicesView {
             cx.notify();
             return;
         };
+        // The poll sees this text in the clipboard next: it must not send it again.
+        self.device_sync_ui.last_clipboard = Some(text.clone());
         let runtime = self.device_sync.clone();
         self.run_ds(cx, move || Ok(runtime.send_clipboard(&text)), |v, n, _cx| v.notice = Some(format!("{} ({n})", t!("Clipboard sent"))));
-    }
-
-    pub(super) fn device_sync_toggle_receive(&mut self, cx: &mut Context<Self>) {
-        self.device_sync_ui.receive_clipboard = !self.device_sync_ui.receive_clipboard;
-        cx.notify();
     }
 
     pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {

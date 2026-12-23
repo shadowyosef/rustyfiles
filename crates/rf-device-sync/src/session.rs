@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::io::BufReader;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use crate::auth::{self, PinGuard};
@@ -14,11 +14,13 @@ use crate::history::{self, SharedHistory};
 use crate::incoming;
 use crate::logs::{self, SharedLog};
 use crate::modules::{self, SharedModules};
-use crate::pairing::{self, PendingPairings};
+use crate::mutual;
+use crate::pairing::PendingPairings;
 use crate::paths::SharedRoot;
+use crate::peers::PeerRegistry;
 use crate::proto::{self, ClipboardText, Message, ModuleState, Peer, Root};
 use crate::server::{ClipboardHandler, Event, EventHandler, ModuleSyncHandler};
-use crate::trust::{self, SharedTrust, TrustedPeer};
+use crate::trust::{self, SharedTrust};
 
 /// State shared by the listener, the connection threads and the handle.
 pub(crate) struct Shared {
@@ -42,6 +44,8 @@ pub(crate) struct Shared {
     pub pending: Mutex<PendingPairings>,
     /// One write side per paired connection, for `send_clipboard`.
     pub writers: Mutex<Vec<Arc<Mutex<TcpStream>>>>,
+    /// What each paired device said about itself, by device id.
+    pub peers: PeerRegistry,
     pub history: SharedHistory,
     pub modules: SharedModules,
     pub guard: Mutex<PinGuard>,
@@ -205,7 +209,7 @@ fn converse(
                 device,
                 fingerprint,
             } => {
-                if let Some(trusted) = mutual_pair(
+                if let Some(trusted) = mutual::pair(
                     shared,
                     input,
                     out,
@@ -235,6 +239,12 @@ fn converse(
                     // forget someone else's entry.
                     authenticated_device =
                         trust::by_token(&shared.trust, &token).map(|trusted| trusted.device);
+                    // The greeting and the token together name this device.
+                    if let (Some(device), Some(hello)) =
+                        (authenticated_device.as_deref(), peer.as_ref())
+                    {
+                        shared.peers.remember(device, &hello.info);
+                    }
                     register_writer(shared, out);
                     logs::push(
                         &shared.logs,
@@ -403,173 +413,6 @@ fn converse(
             }
         }
     }
-}
-
-/// The mutual-code pairing conversation once an ask arrived: the user's
-/// answer, our token, then the peer's. A pair only counts when both sides
-/// approved; a refusal leaves nothing behind.
-///
-/// When this device's pairing switch is off the ask is still shown, marked
-/// `approval_off`: the user's approval is the one clear step that turns the
-/// switch on for this pairing (the app may also turn it on itself).
-#[allow(clippy::too_many_arguments)]
-fn mutual_pair(
-    shared: &Arc<Shared>,
-    input: &mut BufReader<TcpStream>,
-    out: &Arc<Mutex<TcpStream>>,
-    addr: &str,
-    peer: Peer,
-    code: String,
-    device: String,
-    fingerprint: String,
-) -> Result<Option<TrustedPeer>, String> {
-    let label = format!("{} ({addr})", peer.name);
-    let approval_off = !shared.pairing_enabled.load(Ordering::SeqCst);
-    logs::push(
-        &shared.logs,
-        &label,
-        format!(
-            "PairAsk received from {device} (code {code}){}",
-            if approval_off {
-                ", pairing switch is off"
-            } else {
-                ""
-            }
-        ),
-    );
-    if !pairing::code_ok(&code) || device.is_empty() {
-        logs::push(&shared.logs, &label, "PairAsk refused: invalid ask");
-        reply(
-            out,
-            &Message::PairRejected {
-                reason: "invalid pairing ask".into(),
-            },
-        )?;
-        return Ok(None);
-    }
-    let receiver = {
-        let mut pending = shared
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending.open(&device)
-    };
-    (shared.on_event)(Event::PairingAsk {
-        peer: peer.clone(),
-        addr: addr.to_string(),
-        code,
-        device: device.clone(),
-        fingerprint: fingerprint.clone(),
-        approval_off,
-    });
-    logs::push(&shared.logs, &label, "PairingAsk shown to the user");
-    // The app answers from another thread; this one waits, but not forever.
-    let approved = receiver.recv_timeout(pairing::TIMEOUT).unwrap_or(false);
-    shared
-        .pending
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .close(&device);
-    if !approved {
-        logs::push(&shared.logs, &label, "the user rejected or did not answer");
-        reply(
-            out,
-            &Message::PairRejected {
-                reason: "the user rejected".into(),
-            },
-        )?;
-        return Ok(None);
-    }
-    logs::push(&shared.logs, &label, "the user approved");
-    if approval_off {
-        // The ask said the switch was off and the user approved anyway:
-        // that is their consent to turn it on for this pairing.
-        shared.pairing_enabled.store(true, Ordering::SeqCst);
-        logs::push(&shared.logs, &label, "pairing switch turned on by the approval");
-    }
-    let own_token = trust::own_token(&shared.trust);
-    if own_token.is_empty() {
-        logs::push(&shared.logs, &label, "PairAsk refused: this device has no token");
-        reply(
-            out,
-            &Message::PairRejected {
-                reason: "this device has no token".into(),
-            },
-        )?;
-        return Ok(None);
-    }
-    reply(
-        out,
-        &Message::PairApprove {
-            token: own_token,
-            device: shared.device.clone(),
-            fingerprint: shared.fingerprint.clone(),
-        },
-    )?;
-    logs::push(&shared.logs, &label, "PairApprove sent");
-    // The initiator's ask and answer travel on the same connection; this
-    // read finishes the exchange.
-    let trusted = match proto::recv(input).map_err(|error| error.to_string())? {
-        Some(Message::PairApprove {
-            token,
-            device: their_device,
-            fingerprint: their_fingerprint,
-        }) => {
-            if their_device != device {
-                logs::push(&shared.logs, &label, "PairApprove refused: the device changed");
-                reply(
-                    out,
-                    &Message::Error {
-                        message: "the pairing device changed".into(),
-                    },
-                )?;
-                return Ok(None);
-            }
-            TrustedPeer {
-                device: their_device,
-                name: peer.name.clone(),
-                token,
-                fingerprint: their_fingerprint,
-            }
-        }
-        Some(Message::PairRejected { reason }) => {
-            logs::push(&shared.logs, &label, format!("PairRejected received: {reason}"));
-            return Ok(None);
-        }
-        Some(other) => {
-            logs::push(
-                &shared.logs,
-                &label,
-                format!("unexpected {} while pairing", other.kind()),
-            );
-            reply(
-                out,
-                &Message::Error {
-                    message: format!("unexpected {} while pairing", other.kind()),
-                },
-            )?;
-            return Ok(None);
-        }
-        None => {
-            logs::push(&shared.logs, &label, "the connection ended while pairing");
-            return Ok(None);
-        }
-    };
-    if let Err(message) = trust::save(&shared.trust, trusted.clone()) {
-        logs::push(&shared.logs, &label, format!("trust not saved: {message}"));
-        reply(out, &Message::Error { message })?;
-        return Ok(None);
-    }
-    logs::push(
-        &shared.logs,
-        &label,
-        format!("PairApprove received: {} trusted, token saved", trusted.device),
-    );
-    (shared.on_event)(Event::Paired {
-        peer,
-        addr: addr.to_string(),
-    });
-    Ok(Some(trusted))
 }
 
 /// The peer as a log line names it: its name and the address after `Hello`,

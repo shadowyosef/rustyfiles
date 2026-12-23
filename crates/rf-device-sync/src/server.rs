@@ -13,7 +13,8 @@ use crate::logs;
 use crate::modules;
 use crate::pairing::PendingPairings;
 use crate::paths;
-use crate::proto::{self, ClipboardText, Message, ModuleState, Peer};
+use crate::peers::PeerRegistry;
+use crate::proto::{self, ClipboardText, DeviceInfo, Message, ModuleState, Peer};
 use crate::session::{self, Shared};
 use crate::settings::Settings;
 use crate::trust::{self, SharedTrust, TrustedPeer};
@@ -106,6 +107,18 @@ impl ServerHandle {
     /// The devices trusted right now.
     pub fn trusted(&self) -> Vec<TrustedPeer> {
         trust::entries(&self.shared.trust)
+    }
+
+    /// What a paired device said it is and can do, by device id: the greeting
+    /// of a connection that named it (mutual pairing or a trusted token).
+    /// `None` when that device has not connected with a name this run.
+    pub fn peer_info(&self, device: &str) -> Option<DeviceInfo> {
+        self.shared.peers.get(device)
+    }
+
+    /// Every paired device's info seen this run, ordered by device id.
+    pub fn peer_infos(&self) -> Vec<(String, DeviceInfo)> {
+        self.shared.peers.all()
     }
 
     /// What the server did, oldest first: every connection, pairing message,
@@ -263,8 +276,15 @@ impl Server {
         };
         let on_event: EventHandler = Arc::new(on_event);
         let stop = Arc::new(AtomicBool::new(false));
+        // The greeting tells the other side what we are and allow, so it
+        // matches the switches this server actually enforces.
+        let mut peer = Peer::local(settings.name.clone());
+        if settings.info != DeviceInfo::default() {
+            peer.info = settings.info.clone();
+        }
+        peer.info.permissions = settings.permissions();
         let shared = Arc::new(Shared {
-            peer: Peer::local(settings.name.clone()),
+            peer,
             device,
             fingerprint,
             pin: pin.clone(),
@@ -278,6 +298,7 @@ impl Server {
             trust,
             pending: Mutex::new(PendingPairings::default()),
             writers: Mutex::new(Vec::new()),
+            peers: PeerRegistry::default(),
             history: history::shared(),
             modules: modules::shared(),
             guard: Mutex::new(PinGuard::default()),

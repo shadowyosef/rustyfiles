@@ -2,14 +2,14 @@
 //! of clipboard pushes the caller drains.
 
 use std::collections::VecDeque;
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 
 use crate::history::{self, SharedHistory};
 use crate::logs::{self, SharedLog};
-use crate::proto::{self, ClipboardText, Entry, Message, ModuleState, Peer, Root};
+use crate::proto::{self, ClipboardText, DeviceInfo, Entry, Message, ModuleState, Peer, Root};
 use crate::trust::{self, SharedTrust, TrustedPeer};
 
 /// How long one TCP attempt may take before it is tried again. The OS
@@ -38,6 +38,8 @@ pub struct Client {
     clipboard: VecDeque<ClipboardText>,
     /// Module states that arrived while waiting for another reply.
     modules: VecDeque<ModuleState>,
+    /// Messages read ahead by [`poll`](Self::poll) that a later request takes.
+    pending: VecDeque<Message>,
     history: SharedHistory,
 }
 
@@ -83,6 +85,7 @@ impl Client {
             token: None,
             clipboard: VecDeque::new(),
             modules: VecDeque::new(),
+            pending: VecDeque::new(),
             history: history::shared(),
         })
     }
@@ -90,6 +93,12 @@ impl Client {
     /// The other device, as it introduced itself.
     pub fn peer(&self) -> &Peer {
         &self.peer
+    }
+
+    /// What the other device is and can do: its greeting's info (storage,
+    /// battery, permissions), refreshed by a pairing reply.
+    pub fn peer_info(&self) -> &DeviceInfo {
+        &self.peer.info
     }
 
     /// The token kept from pairing (or auth).
@@ -423,6 +432,55 @@ impl Client {
         self.modules.drain(..).collect()
     }
 
+    /// Reads what the other device already pushed, without blocking: the
+    /// clipboard texts (kept in the history too) and the module states, which
+    /// an idle connection would otherwise hold until its next request.
+    /// Anything else stays queued for the next request.
+    pub fn poll(&mut self) -> Result<Vec<ClipboardText>, String> {
+        self.read_ready()?;
+        let mut clips = Vec::new();
+        let mut rest = VecDeque::new();
+        for message in std::mem::take(&mut self.pending) {
+            match message {
+                Message::Clipboard { text, sensitive } => {
+                    let item = ClipboardText { text, sensitive };
+                    history::push(&self.history, item.clone());
+                    clips.push(item);
+                }
+                Message::ModuleSync { module, kind, payload } => {
+                    self.modules.push_back(ModuleState { module, kind, payload });
+                }
+                other => rest.push_back(other),
+            }
+        }
+        self.pending = rest;
+        Ok(clips)
+    }
+
+    /// Fills `pending` with the complete lines already received; a line that
+    /// is not all there yet stays in the reader for the next read.
+    fn read_ready(&mut self) -> Result<(), String> {
+        self.input.get_ref().set_nonblocking(true).map_err(|error| error.to_string())?;
+        let result = loop {
+            match self.input.fill_buf() {
+                Ok(buffer) if buffer.is_empty() => break Ok(()),
+                Ok(buffer) => {
+                    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else { break Ok(()) };
+                    let line = buffer[..end].to_vec();
+                    self.input.consume(end + 1);
+                    match serde_json::from_slice::<Message>(&line) {
+                        Ok(message) => self.pending.push_back(message),
+                        Err(error) => break Err(format!("bad message: {error}")),
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break Ok(()),
+                Err(error) => break Err(error.to_string()),
+            }
+        };
+        let _ = self.input.get_ref().set_nonblocking(false);
+        result
+    }
+
     /// The next clipboard text pushed by the other device: queued first,
     /// then read from the connection (this blocks until one arrives).
     pub fn recv_clipboard(&mut self) -> Result<ClipboardText, String> {
@@ -462,6 +520,9 @@ impl Client {
     }
 
     fn recv_raw(&mut self) -> Result<Message, String> {
+        if let Some(message) = self.pending.pop_front() {
+            return Ok(message);
+        }
         proto::recv(&mut self.input)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "connection closed".to_string())
