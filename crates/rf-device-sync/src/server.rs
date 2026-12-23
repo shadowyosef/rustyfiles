@@ -1,19 +1,21 @@
 //! The listening side: the public handle, the listener, and the state shared
 //! with every connection (the per-connection conversation is in `session`).
 
-use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::auth::{self, PinGuard};
+use crate::discovery;
 use crate::history;
 use crate::modules;
+use crate::pairing::PendingPairings;
 use crate::paths;
 use crate::proto::{self, ClipboardText, Message, ModuleState, Peer};
 use crate::session::{self, Shared};
 use crate::settings::Settings;
+use crate::trust::{self, SharedTrust, TrustedPeer};
 
 /// What the server did, for the UI or the log. Clipboard text is not here:
 /// it goes to the separate `on_clipboard` callback (and is marked sensitive).
@@ -21,12 +23,23 @@ use crate::settings::Settings;
 pub enum Event {
     /// Listening; `pin` is what the user types on the other device.
     Started { port: u16, pin: String },
-    /// A device asked to pair (the PIN still decides).
+    /// A device asked to pair with the PIN (the PIN still decides).
     PairingRequest { peer: Peer, addr: String },
-    /// A device paired with the right PIN.
+    /// A device asks to pair by comparing `code` on both screens: the app
+    /// shows it and answers with `ServerHandle::answer_pairing(device, ..)`.
+    PairingAsk {
+        peer: Peer,
+        addr: String,
+        code: String,
+        device: String,
+        fingerprint: String,
+    },
+    /// A device paired (with the PIN or the code).
     Paired { peer: Peer, addr: String },
     /// A pairing attempt failed (wrong PIN or backoff).
     PairRejected { addr: String, reason: String },
+    /// A trusted device was forgotten.
+    Unpaired { device: String, name: String },
     /// A connection or request failed; for the log.
     Error { message: String },
 }
@@ -50,6 +63,8 @@ pub struct ServerHandle {
     thread: Option<JoinHandle<()>>,
     wake: SocketAddr,
     shared: Arc<Shared>,
+    beacon_stop: Arc<AtomicBool>,
+    beacon: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -66,6 +81,43 @@ impl ServerHandle {
     /// The PIN to show the user (a fresh one when the settings had none).
     pub fn pin(&self) -> &str {
         &self.pin
+    }
+
+    /// This device's id, as discovery announces it.
+    pub fn device(&self) -> &str {
+        &self.shared.device
+    }
+
+    /// The short fingerprint shown to the user.
+    pub fn fingerprint(&self) -> &str {
+        &self.shared.fingerprint
+    }
+
+    /// The trusted-device store this server uses (shared with the app).
+    pub fn trust(&self) -> SharedTrust {
+        Arc::clone(&self.shared.trust)
+    }
+
+    /// The devices trusted right now.
+    pub fn trusted(&self) -> Vec<TrustedPeer> {
+        trust::entries(&self.shared.trust)
+    }
+
+    /// The user's answer to a `PairingAsk`; false when there is no such ask
+    /// (already answered or timed out).
+    pub fn answer_pairing(&self, device: &str, approve: bool) -> bool {
+        self.shared
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .answer(device, approve)
+    }
+
+    /// Forgets a trusted device here (its token is no longer accepted).
+    /// Returns whether there was an entry. The caller may also tell the
+    /// device: see `Client::unpair`.
+    pub fn unpair(&self, device: &str) -> Result<bool, String> {
+        Ok(trust::remove(&self.shared.trust, device)?.is_some())
     }
 
     /// The last clipboard texts received from paired devices, newest first.
@@ -119,6 +171,10 @@ impl ServerHandle {
     /// disconnect (or the process exits).
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.beacon_stop.store(true, Ordering::SeqCst);
+        if let Some(beacon) = self.beacon.take() {
+            let _ = beacon.join();
+        }
         if let Some(thread) = self.thread.take() {
             // A throwaway connection wakes the blocking accept.
             let _ = TcpStream::connect(self.wake);
@@ -138,13 +194,40 @@ impl Drop for ServerHandle {
 pub struct Server;
 
 impl Server {
-    /// Listens on every interface. `settings.port` 0 picks a free port.
+    /// Listens on every interface with a trust store kept in memory only:
+    /// right for a run without a config folder, but trust is lost on exit.
+    /// Apps pass their own with [`Server::start_with_trust`].
+    ///
+    /// `settings.port` 0 picks a free port.
     pub fn start(
         settings: Settings,
         on_event: impl Fn(Event) + Send + Sync + 'static,
         on_clipboard: impl Fn(ClipboardText) + Send + Sync + 'static,
         on_module_sync: impl Fn(ModuleState) + Send + Sync + 'static,
     ) -> Result<ServerHandle, String> {
+        Self::start_with_trust(
+            settings,
+            trust::shared_memory(),
+            on_event,
+            on_clipboard,
+            on_module_sync,
+        )
+    }
+
+    /// Like [`start`](Self::start) with the app's trusted-device store:
+    /// mutual pairing saves into it and the tokens in it are accepted, so
+    /// trust survives a restart.
+    pub fn start_with_trust(
+        mut settings: Settings,
+        trust: SharedTrust,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+        on_clipboard: impl Fn(ClipboardText) + Send + Sync + 'static,
+        on_module_sync: impl Fn(ModuleState) + Send + Sync + 'static,
+    ) -> Result<ServerHandle, String> {
+        let device = settings.ensure_device()?;
+        let fingerprint = settings.fingerprint();
+        // Mutual pairing needs a token of our own to send to the peer.
+        trust::ensure_own_token(&trust)?;
         let listener = TcpListener::bind(("0.0.0.0", settings.port))
             .map_err(|error| format!("cannot listen on port {}: {error}", settings.port))?;
         let port = listener
@@ -159,12 +242,19 @@ impl Server {
         let on_event: EventHandler = Arc::new(on_event);
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
-            peer: Peer::local(settings.name),
+            peer: Peer::local(settings.name.clone()),
+            device,
+            fingerprint,
             pin: pin.clone(),
             roots: paths::shared_roots(&settings.roots),
             allow_write: settings.allow_write,
             allow_clipboard: settings.allow_clipboard,
-            tokens: Mutex::new(HashSet::new()),
+            pairing_enabled: settings.pairing_enabled,
+            // Only tokens issued by a PIN pairing in this run: a trusted
+            // device's token is checked against the trust store itself.
+            tokens: Mutex::new(std::collections::HashSet::new()),
+            trust,
+            pending: Mutex::new(PendingPairings::default()),
             writers: Mutex::new(Vec::new()),
             history: history::shared(),
             modules: modules::shared(),
@@ -176,6 +266,17 @@ impl Server {
         });
         let accepted = Arc::clone(&shared);
         let thread = std::thread::spawn(move || accept_loop(listener, accepted));
+        // Announce on the LAN so other devices find us without an address.
+        // A network without broadcast only loses discovery, not the server.
+        let beacon_stop = Arc::new(AtomicBool::new(false));
+        let beacon = discovery::Beacon::new(settings.name, port, &shared.device);
+        let beacon = discovery::spawn_beacon(
+            beacon,
+            discovery::broadcast_addr(),
+            discovery::BEACON_INTERVAL,
+            Arc::clone(&beacon_stop),
+        )
+        .ok();
         on_event(Event::Started {
             port,
             pin: pin.clone(),
@@ -188,7 +289,24 @@ impl Server {
             thread: Some(thread),
             wake: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             shared,
+            beacon_stop,
+            beacon,
         })
+    }
+
+    /// Starts the server with the app unless the user stopped it (the
+    /// `server_auto_start` setting). `None` means it stays off.
+    pub fn start_if_enabled(
+        settings: Settings,
+        trust: SharedTrust,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+        on_clipboard: impl Fn(ClipboardText) + Send + Sync + 'static,
+        on_module_sync: impl Fn(ModuleState) + Send + Sync + 'static,
+    ) -> Result<Option<ServerHandle>, String> {
+        if !settings.server_auto_start {
+            return Ok(None);
+        }
+        Self::start_with_trust(settings, trust, on_event, on_clipboard, on_module_sync).map(Some)
     }
 }
 

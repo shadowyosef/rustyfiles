@@ -31,9 +31,14 @@ pub fn new_pin() -> Result<String, String> {
 /// A 32-character hex token: 16 random bytes, kept by both sides after
 /// pairing and sent with every later connection.
 pub fn new_token() -> Result<String, String> {
-    let mut bytes = [0u8; 16];
-    random(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    random_hex(16)
+}
+
+/// `bytes` random bytes as lowercase hex: tokens and device ids.
+pub fn random_hex(bytes: usize) -> Result<String, String> {
+    let mut buffer = vec![0u8; bytes];
+    random(&mut buffer)?;
+    Ok(buffer.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn random(bytes: &mut [u8]) -> Result<(), String> {

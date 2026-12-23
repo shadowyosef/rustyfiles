@@ -27,6 +27,15 @@ pub struct Settings {
     /// The pairing PIN. Empty means the server makes a fresh random one at
     /// start and reports it through its `Started` event.
     pub pin: String,
+    /// This device's random id (32 hex), made once and kept in the file:
+    /// discovery announces it and a trusted peer remembers it. Empty in a
+    /// fresh default; [`Settings::load`] fills and saves it.
+    pub device: String,
+    /// Offer mutual-code pairing? Off by default: it is a new layer, and the
+    /// PIN flow keeps working either way.
+    pub pairing_enabled: bool,
+    /// Start the server with the app? The user can stop it for this run.
+    pub server_auto_start: bool,
 }
 
 impl Default for Settings {
@@ -38,23 +47,51 @@ impl Default for Settings {
             allow_write: false,
             allow_clipboard: false,
             pin: String::new(),
+            device: String::new(),
+            pairing_enabled: false,
+            server_auto_start: true,
         }
     }
 }
 
 impl Settings {
     /// Reads `<dir>/device-sync.toml`; a missing file is the default settings.
+    ///
+    /// The device id is made here, once, and saved: it is the identity a
+    /// trusted peer remembers, so it must not change with every run. A
+    /// read-only folder still returns a working id for this run.
     pub fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(FILE);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
-        toml::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|error| format!("cannot parse {}: {error}", path.display()))
+        let mut settings: Self = if text.is_empty() {
+            Self::default()
+        } else {
+            toml::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|error| format!("cannot parse {}: {error}", path.display()))?
+        };
+        if settings.device.is_empty() {
+            settings.device = crate::identity::new_device()?;
+            let _ = settings.save(dir);
+        }
+        Ok(settings)
+    }
+
+    /// The device id, made in memory when the caller built the settings
+    /// itself (the server uses this). Save the settings to keep it.
+    pub fn ensure_device(&mut self) -> Result<String, String> {
+        if self.device.is_empty() {
+            self.device = crate::identity::new_device()?;
+        }
+        Ok(self.device.clone())
+    }
+
+    /// The short readable fingerprint shown to the user.
+    pub fn fingerprint(&self) -> String {
+        crate::identity::fingerprint(&self.device)
     }
 
     /// Writes `<dir>/device-sync.toml` as UTF-8 (no BOM), creating `dir`.
@@ -89,6 +126,9 @@ mod tests {
         assert!(!settings.allow_clipboard);
         assert!(settings.roots.is_empty());
         assert!(!settings.name.is_empty());
+        assert!(!settings.pairing_enabled, "the new layer is off by default");
+        assert!(settings.server_auto_start);
+        assert!(settings.device.is_empty());
     }
 
     #[test]
@@ -101,6 +141,9 @@ mod tests {
             allow_write: true,
             allow_clipboard: true,
             pin: "123456".into(),
+            device: "0123456789abcdef0123456789abcdef".into(),
+            pairing_enabled: true,
+            server_auto_start: false,
         };
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), settings);
@@ -110,9 +153,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_is_the_default() {
+    fn a_missing_file_is_the_default_plus_a_saved_device_id() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(Settings::load(dir.path()).unwrap(), Settings::default());
+        let settings = Settings::load(dir.path()).unwrap();
+        assert_eq!(settings.port, DEFAULT_PORT);
+        assert_eq!(settings.device.len(), 32);
+        // The id is written once and is the same on the next load.
+        assert!(dir.path().join(FILE).exists());
+        assert_eq!(Settings::load(dir.path()).unwrap().device, settings.device);
+        assert_eq!(settings.fingerprint().len(), 8);
     }
 
     #[test]
@@ -124,5 +173,16 @@ mod tests {
         assert!(settings.allow_write);
         assert!(!settings.allow_clipboard);
         assert_eq!(settings.name, Settings::default().name);
+        assert_eq!(settings.device.len(), 32);
+        assert!(!settings.pairing_enabled);
+        assert!(settings.server_auto_start);
+    }
+
+    #[test]
+    fn ensure_device_fills_only_when_missing() {
+        let mut settings = Settings::default();
+        let made = settings.ensure_device().unwrap();
+        assert_eq!(made.len(), 32);
+        assert_eq!(settings.ensure_device().unwrap(), made);
     }
 }

@@ -148,9 +148,32 @@ pub enum Message {
     PairRejected {
         reason: String,
     },
+    /// Mutual pairing starts: the initiator proposes the 6-digit code both
+    /// screens show and says who it is (the code is a check the two users
+    /// compare, not a secret).
+    PairAsk {
+        peer: Peer,
+        code: String,
+        device: String,
+        fingerprint: String,
+    },
+    /// One side approved: its token is what the peer keeps to trust it.
+    PairApprove {
+        token: String,
+        device: String,
+        fingerprint: String,
+    },
     /// Prove an earlier pairing on this connection.
     Auth {
         token: String,
+    },
+    /// The sender wants its own device forgotten (trust and token).
+    Unpair {
+        device: String,
+    },
+    /// The trust entry is gone.
+    Unpaired {
+        device: String,
     },
     /// Ask which folders the other device shares.
     Roots,
@@ -214,7 +237,11 @@ impl Message {
             Self::PairRequest { .. } => "PairRequest",
             Self::PairAccepted { .. } => "PairAccepted",
             Self::PairRejected { .. } => "PairRejected",
+            Self::PairAsk { .. } => "PairAsk",
+            Self::PairApprove { .. } => "PairApprove",
             Self::Auth { .. } => "Auth",
+            Self::Unpair { .. } => "Unpair",
+            Self::Unpaired { .. } => "Unpaired",
             Self::Roots => "Roots",
             Self::RootsList { .. } => "RootsList",
             Self::List { .. } => "List",
@@ -283,6 +310,23 @@ mod tests {
             Message::Hello(Peer::local("laptop")),
             Message::PairRequest {
                 pin: "123456".into(),
+            },
+            Message::PairAsk {
+                peer: Peer::local("phone"),
+                code: "654321".into(),
+                device: "dev".into(),
+                fingerprint: "0badf00d".into(),
+            },
+            Message::PairApprove {
+                token: "tok".into(),
+                device: "dev".into(),
+                fingerprint: "0badf00d".into(),
+            },
+            Message::Unpair {
+                device: "dev".into(),
+            },
+            Message::Unpaired {
+                device: "dev".into(),
             },
             Message::Roots,
             Message::Entries {

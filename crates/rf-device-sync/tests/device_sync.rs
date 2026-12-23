@@ -33,6 +33,7 @@ impl Fixture {
             allow_write,
             allow_clipboard,
             pin: pin.into(),
+            ..Settings::default()
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let clips = Arc::new(Mutex::new(Vec::new()));
@@ -286,4 +287,29 @@ fn clipboard_is_refused_when_disallowed() {
             .iter()
             .all(|event| !matches!(event, Event::Error { .. }))
     );
+}
+
+#[test]
+fn the_server_starts_with_the_app_unless_stopped() {
+    use rf_device_sync::trust;
+
+    let off = Settings {
+        port: 0,
+        server_auto_start: false,
+        ..Settings::default()
+    };
+    let trust = trust::shared_memory();
+    let none = Server::start_if_enabled(off, trust.clone(), |_| {}, |_| {}, |_| {}).unwrap();
+    assert!(none.is_none(), "the user stopped it");
+
+    let on = Settings {
+        port: 0,
+        server_auto_start: true,
+        ..Settings::default()
+    };
+    let mut some = Server::start_if_enabled(on, trust, |_| {}, |_| {}, |_| {})
+        .unwrap()
+        .expect("it starts");
+    assert_ne!(some.port(), 0);
+    some.stop();
 }

@@ -8,11 +8,14 @@ use std::path::Path;
 
 use crate::history::{self, SharedHistory};
 use crate::proto::{self, ClipboardText, Entry, Message, ModuleState, Peer, Root};
+use crate::trust::{self, SharedTrust, TrustedPeer};
 
 /// A connection to one Device Sync server.
 pub struct Client {
     input: BufReader<TcpStream>,
     out: TcpStream,
+    /// This device, as introduced to the other side.
+    local: Peer,
     peer: Peer,
     token: Option<String>,
     /// Clipboard pushes that arrived while waiting for another reply.
@@ -30,7 +33,9 @@ impl Client {
         stream.set_nodelay(true).ok();
         let mut out = stream.try_clone().map_err(|error| error.to_string())?;
         let mut input = BufReader::new(stream);
-        proto::send(&mut out, &Message::Hello(peer)).map_err(|error| error.to_string())?;
+        let local = peer;
+        proto::send(&mut out, &Message::Hello(local.clone()))
+            .map_err(|error| error.to_string())?;
         let peer = match proto::recv(&mut input).map_err(|error| error.to_string())? {
             Some(Message::Hello(peer)) => peer,
             Some(other) => return Err(format!("unexpected greeting: {}", other.kind())),
@@ -39,6 +44,7 @@ impl Client {
         Ok(Self {
             input,
             out,
+            local,
             peer,
             token: None,
             clipboard: VecDeque::new(),
@@ -75,6 +81,95 @@ impl Client {
             }
             Message::PairRejected { reason } => Err(reason),
             other => Err(format!("unexpected pairing reply: {}", other.kind())),
+        }
+    }
+
+    /// Pairs by comparing a 6-digit code on both screens (mutual pairing).
+    ///
+    /// `device` is this device's id and `trust` keeps its token and the
+    /// devices it knows; `approve` shows the code and returns the user's
+    /// answer. The initiator approves before the ask goes out, so a refused
+    /// ask never reaches the peer. On success the other device is saved in
+    /// `trust` (the other side saved us already) and the connection is
+    /// authenticated.
+    pub fn pair_mutual(
+        &mut self,
+        device: &str,
+        trust: &SharedTrust,
+        approve: impl FnOnce(&str) -> bool,
+    ) -> Result<TrustedPeer, String> {
+        let token = trust::ensure_own_token(trust)?;
+        if device.is_empty() || token.is_empty() {
+            return Err("the device id and token are needed to pair".to_string());
+        }
+        let code = crate::pairing::new_code()?;
+        if !approve(&code) {
+            return Err("the user rejected".to_string());
+        }
+        let fingerprint = crate::identity::fingerprint(device);
+        self.send(&Message::PairAsk {
+            peer: self.local.clone(),
+            code,
+            device: device.to_string(),
+            fingerprint: fingerprint.clone(),
+        })?;
+        self.send(&Message::PairApprove {
+            token: token.clone(),
+            device: device.to_string(),
+            fingerprint,
+        })?;
+        loop {
+            match self.recv_raw()? {
+                Message::PairApprove {
+                    token: peer_token,
+                    device: peer_device,
+                    fingerprint,
+                } => {
+                    // This connection now speaks as the paired device, and
+                    // our own token is what we present next time.
+                    self.token = Some(token);
+                    let trusted = TrustedPeer {
+                        device: peer_device,
+                        name: self.peer.name.clone(),
+                        token: peer_token,
+                        fingerprint,
+                    };
+                    trust::save(trust, trusted.clone())?;
+                    return Ok(trusted);
+                }
+                Message::PairRejected { reason } => return Err(reason),
+                Message::Error { message } => return Err(message),
+                Message::Clipboard { text, sensitive } => {
+                    self.keep(ClipboardText { text, sensitive });
+                }
+                other => {
+                    return Err(format!("unexpected pairing reply: {}", other.kind()));
+                }
+            }
+        }
+    }
+
+    /// Asks the connected device to forget this one (`device` is this
+    /// device's id). The caller also removes it from its own trust store:
+    /// see `ServerHandle::unpair`.
+    pub fn unpair(&mut self, device: &str) -> Result<(), String> {
+        self.send(&Message::Unpair {
+            device: device.to_string(),
+        })?;
+        loop {
+            match self.recv_raw()? {
+                Message::Unpaired { device: forgotten } => {
+                    if forgotten == device {
+                        return Ok(());
+                    }
+                    return Err("the other device forgot another device".to_string());
+                }
+                Message::Error { message } => return Err(message),
+                Message::Clipboard { text, sensitive } => {
+                    self.keep(ClipboardText { text, sensitive });
+                }
+                other => return Err(format!("unexpected unpair reply: {}", other.kind())),
+            }
         }
     }
 
