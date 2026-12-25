@@ -16,14 +16,31 @@ use super::device_sync_storage::list_local;
 use super::view::ServicesView;
 
 impl ServicesView {
-    /// Opens the storage pane on the selected device: the local folder (the
-    /// Downloads one first) and the device's roots.
+    /// Toggles mounting the currently selected remote device (local WebDAV drive + RustyFiles mount).
+    pub(super) fn device_sync_toggle_mount(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.device_sync_ui.selected.clone() else { return };
+        let name = target.clone();
+        let runtime = self.device_sync.clone();
+        self.run_ds(
+            cx,
+            move || super::device_sync_mount::toggle_mount(runtime, target, name),
+            |v, mounted, _cx| {
+                v.notice = Some(match mounted {
+                    Some(m) => match m.drive {
+                        Some(d) => format!("Mounted {} on {}", m.name, d),
+                        None => format!("Mounted {} (http://127.0.0.1:{})", m.name, m.port),
+                    },
+                    None => "Unmounted device".to_string(),
+                });
+            },
+        );
+    }
+
+    /// Opens the storage pane on the selected device: the local drive list
+    /// and the device's roots.
     pub(super) fn storage_open(&mut self, cx: &mut Context<Self>) {
         let target = self.device_sync_ui.selected.clone().unwrap_or_default();
         self.device_sync_ui.storage.target = Some(target);
-        if self.device_sync_ui.storage.local_dir.as_os_str().is_empty() {
-            self.device_sync_ui.storage.local_dir = start_dir();
-        }
         self.storage_local_load(cx);
         self.storage_remote_roots(cx);
     }
@@ -38,16 +55,89 @@ impl ServicesView {
     }
 
     pub(super) fn storage_local_enter(&mut self, name: String, cx: &mut Context<Self>) {
-        self.device_sync_ui.storage.local_dir = self.device_sync_ui.storage.local_dir.join(name);
+        if self.device_sync_ui.storage.local_dir.as_os_str().is_empty() {
+            self.device_sync_ui.storage.local_dir = PathBuf::from(name);
+        } else {
+            self.device_sync_ui.storage.local_dir = self.device_sync_ui.storage.local_dir.join(name);
+        }
         self.device_sync_ui.storage.local_selected = None;
         self.storage_local_load(cx);
     }
 
     pub(super) fn storage_local_up(&mut self, cx: &mut Context<Self>) {
-        let Some(parent) = self.device_sync_ui.storage.local_dir.parent().map(std::path::Path::to_path_buf) else { return };
-        self.device_sync_ui.storage.local_dir = parent;
+        if self.device_sync_ui.storage.local_dir.as_os_str().is_empty() {
+            return;
+        }
+        self.device_sync_ui.storage.local_dir = self
+            .device_sync_ui
+            .storage
+            .local_dir
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
         self.device_sync_ui.storage.local_selected = None;
         self.storage_local_load(cx);
+    }
+
+    pub(super) fn storage_local_open(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.device_sync_ui.storage.local_dir.as_os_str().is_empty() {
+            return;
+        }
+        let path = self.device_sync_ui.storage.local_dir.join(name);
+        self.run_ds(
+            cx,
+            move || open_local_file(&path),
+            |_, _, _| {},
+        );
+    }
+
+    pub(super) fn storage_remote_open(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(target) = self.device_sync_ui.storage.target.clone() else { return };
+        let Some(entry) = self.device_sync_ui.storage.entries.iter().find(|e| e.name == name).cloned() else { return };
+        if entry.dir {
+            return;
+        }
+        let remote = format!("{}/{}", self.device_sync_ui.storage.path, name);
+        let expected_size = entry.size;
+        let runtime = self.device_sync.clone();
+
+        if is_streamable(&name) {
+            self.device_sync_ui.storage.note = Some(format!("Streaming {name}..."));
+            cx.notify();
+            self.run_ds(
+                cx,
+                move || {
+                    let url = start_stream_server(runtime, target, remote, name.clone(), expected_size)?;
+                    open_local_url(&url)?;
+                    Ok(format!("Streaming {name}"))
+                },
+                |v, note, _cx| {
+                    v.device_sync_ui.storage.note = Some(note);
+                },
+            );
+            return;
+        }
+
+        let safe_target: String = target.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let cache_dir = std::env::temp_dir().join("rustyfiles-dsync-cache").join(safe_target);
+        let cache_file = cache_dir.join(&name);
+        self.device_sync_ui.storage.note = Some(format!("Opening {name}..."));
+        cx.notify();
+        self.run_ds(
+            cx,
+            move || {
+                let _ = std::fs::create_dir_all(&cache_dir);
+                let cached_ok = cache_file.metadata().map(|m| m.len() == expected_size).unwrap_or(false);
+                if !cached_ok {
+                    runtime.read_to_file(&target, &remote, &cache_file)?;
+                }
+                open_local_file(&cache_file)?;
+                Ok(format!("Opened {name}"))
+            },
+            |v, note, _cx| {
+                v.device_sync_ui.storage.note = Some(note);
+            },
+        );
     }
 
     pub(super) fn storage_local_select(&mut self, name: String, cx: &mut Context<Self>) {
@@ -348,14 +438,33 @@ fn upload_tree(runtime: &device_sync_runtime::DeviceSyncRuntime, target: &str, l
         }
         Ok(())
     } else {
-        runtime.write_file(target, &remote, local)
+        let size = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+        let id = super::device_sync_transfers::start_transfer(name.clone(), size, Some(local.to_path_buf()));
+        let res = runtime.write_file(target, &remote, local);
+        let status = if res.is_ok() {
+            super::device_sync_transfers::TransferStatus::Done
+        } else {
+            super::device_sync_transfers::TransferStatus::Error
+        };
+        super::device_sync_transfers::update_transfer(id, size, 0, status);
+        res
     }
 }
 
 /// Downloads one remote file or folder (and everything in it) under `local`.
 fn download_tree(runtime: &device_sync_runtime::DeviceSyncRuntime, target: &str, remote: &str, local: &Path, is_dir: bool) -> Result<(), String> {
     if !is_dir {
-        runtime.read_to_file(target, remote, local)?;
+        let name = local.file_name().and_then(|n| n.to_str()).unwrap_or(remote).to_string();
+        let id = super::device_sync_transfers::start_transfer(name, 0, Some(local.to_path_buf()));
+        let res = runtime.read_to_file(target, remote, local);
+        let size = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+        let status = if res.is_ok() {
+            super::device_sync_transfers::TransferStatus::Done
+        } else {
+            super::device_sync_transfers::TransferStatus::Error
+        };
+        super::device_sync_transfers::update_transfer(id, size, 0, status);
+        res?;
         return Ok(());
     }
     std::fs::create_dir_all(local).map_err(|error| format!("{}: {error}", local.display()))?;
@@ -379,4 +488,129 @@ fn remove_local(path: &Path) -> Result<(), String> {
 /// The local folder a storage pane starts in.
 pub(super) fn start_dir() -> PathBuf {
     dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default()
+}
+
+/// Opens a local file with its default Windows application.
+fn open_local_file(path: &Path) -> Result<(), String> {
+    std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Opens a local URL (such as the stream server) in the default handler.
+fn open_local_url(url: &str) -> Result<(), String> {
+    std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("{url}: {error}"))
+}
+
+fn is_streamable(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac"
+    )
+}
+
+fn mime_for(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "mp4" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Starts a lightweight one-file HTTP Range server on `127.0.0.1:0` so media
+/// players can stream and seek without downloading the whole file first.
+fn start_stream_server(
+    runtime: device_sync_runtime::DeviceSyncRuntime,
+    target: String,
+    remote: String,
+    name: String,
+    total_size: u64,
+) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let mime = mime_for(&name);
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let runtime = runtime.clone();
+            let target = target.clone();
+            let remote = remote.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut buf) else { return };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let is_head = req.starts_with("HEAD ");
+                let mut start = 0u64;
+                let mut end = total_size.saturating_sub(1);
+                let mut has_range = false;
+
+                for line in req.lines() {
+                    if let Some(val) = line.strip_prefix("Range: bytes=").or_else(|| line.strip_prefix("range: bytes=")) {
+                        has_range = true;
+                        let mut parts = val.trim().split('-');
+                        if let Some(s) = parts.next().and_then(|s| s.parse::<u64>().ok()) {
+                            start = s;
+                        }
+                        if let Some(e) = parts.next().filter(|s| !s.is_empty()).and_then(|s| s.parse::<u64>().ok()) {
+                            end = e.min(total_size.saturating_sub(1));
+                        }
+                    }
+                }
+
+                // Cap each chunk to 1 MiB so seeking is fast and responsive.
+                let chunk_end = end.min(start.saturating_add(1024 * 1024 - 1));
+                let len = if total_size == 0 { 0 } else { chunk_end.saturating_sub(start) + 1 };
+
+                if is_head {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {total_size}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    return;
+                }
+
+                let Ok((bytes, total)) = runtime.read_range(&target, &remote, start, len) else {
+                    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+                    return;
+                };
+                let actual_end = start + bytes.len().saturating_sub(1) as u64;
+                let header = if has_range {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{actual_end}/{total}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    )
+                };
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&bytes);
+            });
+        }
+    });
+
+    Ok(format!("http://127.0.0.1:{port}/{name}"))
 }

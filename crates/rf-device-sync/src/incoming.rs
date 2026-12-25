@@ -2,7 +2,7 @@
 //! `WriteDone`. Kept apart from the request loop because a write owns the
 //! connection until its last chunk.
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::sync::Mutex;
 
@@ -10,6 +10,7 @@ use crate::proto::{self, Message};
 use crate::session::{reply, Shared};
 
 /// Receives `WriteChunk`s until `WriteDone` and stores them under a root.
+/// When `offset > 0`, seeks to `offset` to resume a partial write.
 /// A refused write still drains its chunks so the next message is a request.
 pub(crate) fn receive_write(
     shared: &Shared,
@@ -17,6 +18,7 @@ pub(crate) fn receive_write(
     out: &Mutex<TcpStream>,
     path: String,
     size: u64,
+    offset: u64,
 ) -> Result<(), String> {
     let mut error: Option<String> = None;
     let mut file = None;
@@ -25,6 +27,8 @@ pub(crate) fn receive_write(
         .load(std::sync::atomic::Ordering::SeqCst)
     {
         error = Some("writing is not allowed on this device".to_string());
+    } else if offset > size {
+        error = Some("offset exceeds announced file size".to_string());
     } else {
         match crate::paths::resolve_create(&shared.roots, &path) {
             Ok(target) => {
@@ -35,8 +39,21 @@ pub(crate) fn receive_write(
                             .map_err(|e| format!("cannot create {}: {e}", parent.display()))
                     })
                     .and_then(|()| {
-                        std::fs::File::create(&target)
-                            .map_err(|e| format!("cannot create {}: {e}", target.display()))
+                        let mut f = if offset > 0 {
+                            std::fs::OpenOptions::new()
+                                .create(true)
+                                .write(true)
+                                .open(&target)
+                                .map_err(|e| format!("cannot open {}: {e}", target.display()))?
+                        } else {
+                            std::fs::File::create(&target)
+                                .map_err(|e| format!("cannot create {}: {e}", target.display()))?
+                        };
+                        if offset > 0 {
+                            f.seek(SeekFrom::Start(offset))
+                                .map_err(|e| format!("cannot seek {}: {e}", target.display()))?;
+                        }
+                        Ok(f)
                     });
                 match opened {
                     Ok(opened) => file = Some(opened),
@@ -47,7 +64,7 @@ pub(crate) fn receive_write(
         }
     }
 
-    let mut written = 0u64;
+    let mut written = offset;
     loop {
         match proto::recv(input).map_err(|error| error.to_string())? {
             Some(Message::WriteChunk { data }) => {

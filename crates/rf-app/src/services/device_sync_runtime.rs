@@ -33,6 +33,17 @@ pub fn default_root() -> Option<PathBuf> {
     dirs::home_dir().filter(|home| home.is_dir())
 }
 
+/// The folders shared when the settings name none: the visible drives on
+/// This PC, so a fresh install lets the phone browse all drives.
+pub fn default_roots() -> Vec<PathBuf> {
+    let drives: Vec<PathBuf> = rf_win::drives::visible_drives().into_iter().map(|d| d.root).collect();
+    if drives.is_empty() {
+        default_root().into_iter().collect()
+    } else {
+        drives
+    }
+}
+
 /// Whether two paths name the same folder (Windows ignores case and a
 /// trailing separator; a path that is not there is compared as written).
 pub fn same_folder(a: &Path, b: &Path) -> bool {
@@ -280,7 +291,7 @@ impl DeviceSyncRuntime {
             // gives the other device nothing to browse. The file stays the
             // truth once the user edits the list.
             if settings.roots.is_empty() && !settings.roots_edited {
-                settings.roots = default_root().into_iter().collect();
+                settings.roots = default_roots();
             }
             settings
         };
@@ -293,7 +304,17 @@ impl DeviceSyncRuntime {
         let lan = self.lan.clone();
         let on_event: Box<dyn Fn(Event) + Send + Sync> = Box::new(move |event| on_event(&events, &lan, event));
         let on_clipboard: Box<dyn Fn(ClipboardText) + Send + Sync> = Box::new(move |item| on_clipboard(&clips, item));
-        let on_module: Box<dyn Fn(rf_device_sync::ModuleState) + Send + Sync> = Box::new(|_| {});
+        let on_module: Box<dyn Fn(rf_device_sync::ModuleState) + Send + Sync> = Box::new(|msg| {
+            match msg.module.as_str() {
+                "photos" => super::device_sync_photos::handle_module_sync(&msg.kind, msg.payload),
+                "notifications" => super::device_sync_notifications::handle_module_sync(&msg.kind, msg.payload),
+                "deck" => super::device_sync_deck::handle_module_sync(&msg.kind, msg.payload),
+                "apps" => super::device_sync_apps::handle_module_sync(&msg.kind, msg.payload),
+                "remote" => super::device_sync_remote::handle_module_sync(&msg.kind, msg.payload),
+                "messages" | "calls" | "chat" => super::device_sync_messages::handle_module_sync(&msg.module, &msg.kind, msg.payload),
+                _ => {}
+            }
+        });
         let result = if auto {
             Server::start_if_enabled(settings, trust, on_event, on_clipboard, on_module)
         } else {
@@ -416,7 +437,7 @@ impl DeviceSyncRuntime {
     pub fn shared_roots(&self) -> Vec<PathBuf> {
         let settings = self.settings();
         if settings.roots.is_empty() && !settings.roots_edited {
-            default_root().into_iter().collect()
+            default_roots()
         } else {
             settings.roots
         }
@@ -639,6 +660,11 @@ impl DeviceSyncRuntime {
         self.with_client(address, |client| client.read_to_file(path, dest))
     }
 
+    /// Reads a byte range from `path` on the other device. Blocking.
+    pub fn read_range(&self, address: &str, path: &str, offset: u64, length: u64) -> Result<(Vec<u8>, u64), String> {
+        self.with_client(address, |client| client.read_range(path, offset, length))
+    }
+
     /// Uploads one file to `path` on the other device (it must allow writes). Blocking.
     pub fn write_file(&self, address: &str, path: &str, local: &Path) -> Result<(), String> {
         self.with_client(address, |client| client.write_file(path, local))
@@ -659,14 +685,24 @@ impl DeviceSyncRuntime {
         self.with_client(target, |client| client.delete(path))
     }
 
+    /// Sends a generic module sync message to one connected device.
+    pub fn send_module_sync(&self, target: &str, module: &str, kind: &str, payload: serde_json::Value) -> Result<(), String> {
+        self.with_client(target, |client| client.send_module_sync(module, kind, payload))
+    }
+
     /// Asks one device to ring: a module message its app answers.
     pub fn send_ring(&self, target: &str) -> Result<(), String> {
+        super::device_sync_activity::record("ring", "Ring sent", target);
         self.with_client(target, |client| client.send_module_sync("ring", "ring", serde_json::json!({})))
     }
 
     /// Sends clipboard text to one device only; 0 when it took none.
     /// Blocking (it waits for the echo): run it off the interface thread.
     pub fn send_clipboard_to(&self, target: &str, text: &str) -> usize {
+        if !text.is_empty() {
+            let mut inner = self.inner();
+            merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false });
+        }
         let Some(mut client) = self.inner().clients.remove(target) else {
             return self.lan.send_clipboard_to(target, text);
         };
@@ -679,6 +715,10 @@ impl DeviceSyncRuntime {
     /// every open device; returns how many took it. The clients wait for
     /// their echo, so this is blocking and belongs in the background.
     pub fn send_clipboard(&self, text: &str) -> usize {
+        if !text.is_empty() {
+            let mut inner = self.inner();
+            merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false });
+        }
         let mut sent = {
             let inner = self.inner();
             inner.server.as_ref().map(|server| server.send_clipboard(text)).unwrap_or(0)

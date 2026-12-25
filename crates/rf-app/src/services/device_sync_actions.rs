@@ -11,7 +11,7 @@ use crate::prompt::{self, Button, Kind};
 use crate::t;
 
 use super::device_sync_lan::PairingCode;
-use super::device_sync_page::ControlPanel;
+use super::device_sync_page::{ControlPanel, ListPanel};
 use super::device_sync_runtime;
 use super::view::ServicesView;
 
@@ -257,6 +257,7 @@ impl ServicesView {
         self.device_sync.disconnect(&address);
         if self.device_sync_ui.selected.as_deref() == Some(address.as_str()) {
             self.device_sync_ui.panel = ControlPanel::Cards;
+            self.device_sync_ui.storage_full = false;
             self.device_sync_ui.storage.close();
         }
         cx.notify();
@@ -278,16 +279,21 @@ impl ServicesView {
         log::info!("device sync: forgetting {address}");
         if self.device_sync_ui.selected.as_deref() == Some(address.as_str()) {
             self.device_sync_ui.panel = ControlPanel::Cards;
+            self.device_sync_ui.storage_full = false;
             self.device_sync_ui.storage.close();
         }
         let runtime = self.device_sync.clone();
         self.run_ds(cx, move || runtime.forget(&address), |v, _, _cx| v.notice = Some(t!("Device forgotten").to_string()));
     }
 
-    /// Opens one device's control screen (the Browse button, a device row).
+    /// Opens one device's storage screen (the Browse button).
     pub(super) fn device_sync_browse(&mut self, address: String, cx: &mut Context<Self>) {
         self.device_sync_open_screen(address, cx);
-        self.device_sync_storage_panel(cx);
+        self.device_sync_ui.storage_full = false;
+        self.device_sync_ui.panel = ControlPanel::Storage;
+        if self.device_sync_ui.pending.is_none() {
+            self.storage_open(cx);
+        }
     }
 
     /// Picks one device and shows its control screen: the same pick the
@@ -303,9 +309,14 @@ impl ServicesView {
         let Some(target) = self.device_sync.take_selected() else { return };
         log::info!("device sync: opening {target}");
         self.device_sync_ui.close();
-        self.device_sync_ui.pending = (!self.device_sync.is_connected(&target)).then(|| target.clone());
+        let connected = self.device_sync.is_connected(&target);
+        self.device_sync_ui.pending = (!connected).then(|| target.clone());
         self.device_sync_ui.selected = Some(target);
-        cx.notify();
+        if connected && self.device_sync_ui.panel == ControlPanel::Storage {
+            self.storage_open(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Back to the device list (the remembered pick is dropped too).
@@ -315,22 +326,130 @@ impl ServicesView {
         cx.notify();
     }
 
-    /// Enters the storage pane of the selected device.
+    /// Enters the storage pane of the selected device; its chip again closes it.
     pub(super) fn device_sync_storage_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Storage {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.storage_full = false;
         self.device_sync_ui.panel = ControlPanel::Storage;
         self.storage_open(cx);
     }
 
-    /// Enters the clipboard pane of the selected device.
+    /// Enters the clipboard pane of the selected device; its chip again closes it.
     pub(super) fn device_sync_clipboard_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Clipboard {
+            self.device_sync_close(cx);
+            return;
+        }
         self.device_sync_ui.panel = ControlPanel::Clipboard;
+        cx.notify();
+    }
+
+    /// Enters the photos gallery pane of the selected device and requests albums + All list.
+    pub(super) fn device_sync_photos_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Photos {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Photos;
+        if let Some(target) = self.device_sync_ui.selected.clone() {
+            let runtime = self.device_sync.clone();
+            self.run_ds(
+                cx,
+                move || {
+                    let _ = runtime.send_module_sync(&target, "photos", "albums_req", serde_json::json!({}));
+                    runtime.send_module_sync(
+                        &target,
+                        "photos",
+                        "list_req",
+                        serde_json::json!({ "album": "All", "limit": 120 }),
+                    )
+                },
+                |v, _, _cx| v.notice = Some("Loading photos from phone...".to_string()),
+            );
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Enters the notifications pane of the selected device.
+    pub(super) fn device_sync_notifications_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Notifications {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Notifications;
+        cx.notify();
+    }
+
+    /// Enters the activity log pane.
+    pub(super) fn device_sync_activity_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Activity {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Activity;
+        cx.notify();
+    }
+
+    /// Enters the installed apps pane and requests the list from the phone.
+    pub(super) fn device_sync_apps_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Apps {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Apps;
+        if let Some(target) = self.device_sync_ui.selected.clone() {
+            let runtime = self.device_sync.clone();
+            self.run_ds(
+                cx,
+                move || runtime.send_module_sync(&target, "apps", "list_req", serde_json::json!({})),
+                |_, _, _| {},
+            );
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Enters the Messages & Calls pane.
+    pub(super) fn device_sync_messages_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Messages {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Messages;
+        cx.notify();
+    }
+
+    /// Enters the Screen Mirroring pane.
+    pub(super) fn device_sync_screen_panel(&mut self, cx: &mut Context<Self>) {
+        if self.device_sync_ui.panel == ControlPanel::Screen {
+            self.device_sync_close(cx);
+            return;
+        }
+        self.device_sync_ui.panel = ControlPanel::Screen;
         cx.notify();
     }
 
     /// Leaves the storage pane, back to the device's cards.
     pub(super) fn device_sync_close(&mut self, cx: &mut Context<Self>) {
         self.device_sync_ui.storage.close();
+        self.device_sync_ui.storage_full = false;
         self.device_sync_ui.panel = ControlPanel::Cards;
+        cx.notify();
+    }
+
+    /// The storage pane takes the whole page, or gives it back.
+    pub(super) fn device_sync_storage_full(&mut self, cx: &mut Context<Self>) {
+        self.device_sync_ui.storage_full = !self.device_sync_ui.storage_full;
+        cx.notify();
+    }
+
+    /// Switches the device list (no device open) to one section.
+    pub(super) fn device_sync_list_panel(&mut self, panel: ListPanel, cx: &mut Context<Self>) {
+        self.device_sync_ui.list_panel = panel;
         cx.notify();
     }
 

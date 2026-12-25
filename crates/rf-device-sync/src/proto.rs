@@ -259,9 +259,13 @@ pub enum Message {
         path: String,
         entries: Vec<Entry>,
     },
-    /// Read one file.
+    /// Read one file (or a byte range when `offset`/`length` are set).
     Read {
         path: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        length: Option<u64>,
     },
     ReadChunk {
         path: String,
@@ -270,11 +274,16 @@ pub enum Message {
     ReadDone {
         path: String,
         size: u64,
+        #[serde(default)]
+        total: Option<u64>,
     },
     /// Write one file: `Write`, then chunks, then `WriteDone`.
+    /// When `offset > 0`, the receiver appends to resume a partial transfer.
     Write {
         path: String,
         size: u64,
+        #[serde(default)]
+        offset: u64,
     },
     WriteChunk {
         data: String,

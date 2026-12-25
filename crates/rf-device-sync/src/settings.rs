@@ -25,9 +25,12 @@ pub struct Settings {
     pub roots_edited: bool,
     /// May paired devices write into the shared folders?
     pub allow_write: bool,
-    /// May paired devices exchange clipboard text with us? Off until the
-    /// user turns it on - receiving someone else's clipboard is a big step.
+    /// May paired devices exchange clipboard text with us? On by default as
+    /// requested so both devices stay in sync once paired.
     pub allow_clipboard: bool,
+    /// Maximum number of clipboard history entries kept per device.
+    #[serde(default = "default_clipboard_limit")]
+    pub clipboard_limit: usize,
     /// The pairing PIN. Empty means the server makes a fresh random one at
     /// start and reports it through its `Started` event.
     pub pin: String,
@@ -55,7 +58,8 @@ impl Default for Settings {
             roots: Vec::new(),
             roots_edited: false,
             allow_write: false,
-            allow_clipboard: false,
+            allow_clipboard: true,
+            clipboard_limit: default_clipboard_limit(),
             pin: String::new(),
             device: String::new(),
             pairing_enabled: false,
@@ -135,6 +139,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn default_clipboard_limit() -> usize {
+    100
+}
+
 /// The computer's name, or "device" where the system does not tell us.
 fn computer_name() -> String {
     std::env::var("COMPUTERNAME")
@@ -153,7 +161,8 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.port, DEFAULT_PORT);
         assert!(!settings.allow_write);
-        assert!(!settings.allow_clipboard);
+        assert!(settings.allow_clipboard);
+        assert_eq!(settings.clipboard_limit, 100);
         assert!(settings.roots.is_empty());
         assert!(!settings.roots_edited, "the home-folder default applies until the user edits the list");
         assert!(!settings.name.is_empty());
@@ -172,6 +181,7 @@ mod tests {
             roots_edited: true,
             allow_write: true,
             allow_clipboard: true,
+            clipboard_limit: 150,
             pin: "123456".into(),
             device: "0123456789abcdef0123456789abcdef".into(),
             pairing_enabled: true,
@@ -204,7 +214,8 @@ mod tests {
         let settings = Settings::load(dir.path()).unwrap();
         assert_eq!(settings.port, 45000);
         assert!(settings.allow_write);
-        assert!(!settings.allow_clipboard);
+        assert!(settings.allow_clipboard);
+        assert_eq!(settings.clipboard_limit, 100);
         assert!(!settings.roots_edited, "an old file keeps the default");
         assert_eq!(settings.name, Settings::default().name);
         assert_eq!(settings.device.len(), 32);
@@ -216,6 +227,7 @@ mod tests {
     fn permissions_follow_the_switches() {
         use crate::proto::DeviceInfo;
         let mut settings = Settings::default();
+        settings.allow_clipboard = false;
         assert_eq!(settings.permissions(), vec![DeviceInfo::READ.to_string()]);
         settings.allow_write = true;
         assert_eq!(

@@ -48,7 +48,7 @@ pub fn nearby(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                 .on_click(cx.listener(move |v, _, _, cx| v.device_sync_open_screen(open_device.clone(), cx))),
         );
     }
-    card(L::Monitor, t!("Nearby devices").to_string(), None, rows.into_any_element(), p)
+    card(L::Monitor, t!("Nearby devices").to_string(), None, rows.into_any_element(), p).into_any_element()
 }
 
 /// The devices mutual pairing saved, with Forget (it tells the device too).
@@ -63,13 +63,24 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
         let forget_device = peer.device.clone();
         let open_device = peer.device.clone();
         let name = if peer.name.trim().is_empty() { short_device(&peer.device) } else { peer.name.clone() };
+        let is_connected = connected.contains(&peer.device);
         let note = format!(
             "{} · {}",
             peer.fingerprint,
-            if connected.contains(&peer.device) { t!("Connected") } else { t!("Not connected") }
+            if is_connected { t!("Connected") } else { t!("Not connected") }
         );
-        let end = widgets::button(("ds-trust-forget", i), t!("Forget"), false, p)
-            .on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget_trusted(forget_device.clone(), cx)));
+        let mut end_row = gpui_kit::component::h_flex().gap_1().items_center();
+        if !is_connected {
+            let connect_device = peer.device.clone();
+            end_row = end_row.child(
+                widgets::button(("ds-trust-connect", i), t!("Connect"), true, p)
+                    .on_click(cx.listener(move |v, _, _, cx| v.device_sync_open_screen(connect_device.clone(), cx))),
+            );
+        }
+        let end = end_row.child(
+            widgets::button(("ds-trust-forget", i), t!("Forget"), false, p)
+                .on_click(cx.listener(move |v, _, _, cx| v.device_sync_forget_trusted(forget_device.clone(), cx))),
+        );
         let info = view.device_sync.peer_info(&peer.device);
         let mut row = v_flex().gap_1().child(
             widgets::list_row(("ds-trust", i), L::ShieldCheck, name, Some(note), Some(end.into_any_element()), p)
@@ -80,7 +91,7 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
         }
         rows = rows.child(row);
     }
-    card(L::ShieldCheck, t!("Trusted devices").to_string(), None, rows.into_any_element(), p)
+    card(L::ShieldCheck, t!("Trusted devices").to_string(), None, rows.into_any_element(), p).into_any_element()
 }
 
 /// Opens the prompt of a waiting code: Approve / Reject answer the pairing

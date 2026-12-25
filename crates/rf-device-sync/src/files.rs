@@ -39,6 +39,19 @@ pub fn read_file(
     virtual_path: &str,
     send: &mut impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<u64, String> {
+    read_file_range(roots, virtual_path, 0, None, send).map(|(_, total)| total)
+}
+
+/// Streams a byte range of a file out in [`CHUNK`] pieces through `send`,
+/// returning `(bytes_sent, total_file_size)`.
+pub fn read_file_range(
+    roots: &[SharedRoot],
+    virtual_path: &str,
+    offset: u64,
+    length: Option<u64>,
+    send: &mut impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(u64, u64), String> {
+    use std::io::Seek;
     let path = paths::resolve_read(roots, virtual_path)?;
     let mut file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let meta = file
@@ -47,16 +60,27 @@ pub fn read_file(
     if !meta.is_file() {
         return Err("not a file".to_string());
     }
-    let size = meta.len();
+    let total = meta.len();
+    if offset > 0 {
+        file.seek(std::io::SeekFrom::Start(offset))
+            .map_err(|error| error.to_string())?;
+    }
+    let mut remaining = length.unwrap_or_else(|| total.saturating_sub(offset));
+    let mut sent = 0u64;
     let mut buffer = vec![0u8; CHUNK];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(CHUNK);
+        let read = file
+            .read(&mut buffer[..to_read])
+            .map_err(|error| error.to_string())?;
         if read == 0 {
             break;
         }
         send(&buffer[..read])?;
+        sent += read as u64;
+        remaining -= read as u64;
     }
-    Ok(size)
+    Ok((sent, total))
 }
 
 /// Makes one folder (and its parents) under a shared root.
@@ -134,7 +158,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("shared");
         std::fs::create_dir_all(&root).unwrap();
-        let roots = paths::shared_roots(&[root.clone()]);
+        let roots = paths::shared_roots(std::slice::from_ref(&root));
 
         mkdir(&roots, "shared/new/deep").unwrap();
         assert!(root.join("new").join("deep").is_dir());

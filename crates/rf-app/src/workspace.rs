@@ -1692,6 +1692,28 @@ fn timed_close_step<R>(what: &str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Hides a closing window and runs the saves once `on_window_should_close` has returned.
+/// WHY: that callback runs with the App borrowed; `ShowWindow(SW_HIDE)` inside it sends WM_SIZE and
+/// WM_MOVE at once, and GPUI cannot hand them to the app ("RefCell already borrowed", dropped). A
+/// foreground task runs with no App borrow, and GPUI keeps what the window sends until it ends.
+fn close_after_callback(
+    cx: &mut App,
+    handle: Option<WindowHandle<Workspace>>,
+    hwnd: Option<isize>,
+    then: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        // Hide first, before the saves: the window must be off the screen at once (issue 3699).
+        if let Some(h) = hwnd {
+            rf_win::window::hide(h);
+        }
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |ws, window, cx| then(ws, window, cx));
+        }
+    })
+    .detach();
+}
+
 /// Every window, for quit paths that never go through `on_window_should_close` (see `save_and_quit`).
 pub(crate) fn hide_all_windows(cx: &mut App) {
     for w in cx.windows() {
@@ -2677,7 +2699,6 @@ impl Workspace {
             cx.notify();
         })
         .detach();
-        let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
             mark_closing(crate::look::window::hwnd_of(window));
@@ -2688,11 +2709,15 @@ impl Workspace {
             // 1.3.0; the cause was pointed out in pull request 3892). Measured with a quit made to wait 1.5 s: the window was
             // gone after 1510 ms without this and after 6 ms with it. Hiding does not disturb the save: placement is read
             // through the window handle, not from what is on screen.
-            Self::hide_window(window);
-            if let Some(ws) = ws.upgrade() {
-                timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
-            }
-            timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+            close_after_callback(
+                cx,
+                window.window_handle().downcast::<Workspace>(),
+                Self::hwnd(window),
+                |ws, window, cx| {
+                    timed_close_step("saving the session and the settings", || ws.save_session(window, cx));
+                    timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+                },
+            );
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2922,17 +2947,20 @@ impl Workspace {
         self.preview_open = cx.global::<crate::settings::Settings>().picker_preview_open;
         self.sidebar_rail = cx.global::<crate::settings::Settings>().picker_sidebar_rail;
         // closing the window (X, Alt+F4) cancels; it is not the user's session
-        let ws = cx.entity().downgrade();
         // A second registration replaces the one from `Workspace::new` (GPUI keeps one should-close callback per window),
         // so this one carries the hide too: an Open / Save dialog closed with X or Alt+F4 went through here only, and stood
         // on screen while the answer was written and the preview host released (issue 3699).
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
-            Self::hide_window(window);
-            if let Some(ws) = ws.upgrade() {
-                ws.update(cx, |ws, _| crate::picker::answer_cancel(ws));
-            }
-            Self::release_preview_host(window);
+            close_after_callback(
+                cx,
+                window.window_handle().downcast::<Workspace>(),
+                Self::hwnd(window),
+                |ws, window, _cx| {
+                    crate::picker::answer_cancel(ws);
+                    Self::release_preview_host(window);
+                },
+            );
             true
         });
         cx.notify();
@@ -9251,10 +9279,22 @@ impl Workspace {
             // The devices connected now, small under Device Sync: the runtime keeps the list, so
             // nothing is sampled here (and a rail has no room for names).
             if !rail {
-                let devices = crate::services::device_sync_runtime::runtime().connected_devices();
+                let rt = crate::services::device_sync_runtime::runtime();
+                let devices = rt.connected_devices();
                 for (i, device) in devices.into_iter().enumerate() {
                     let target = Location::Service("device-sync".into());
                     let picked = device.target.clone();
+                    let is_online = rt.is_connected(&picked);
+                    let display_name = rt
+                        .client_info(&picked)
+                        .map(|info| info.model)
+                        .filter(|m| !m.trim().is_empty())
+                        .unwrap_or_else(|| device.name.clone());
+                    let dot_color = if is_online {
+                        crate::services::widgets::running_green()
+                    } else {
+                        rgb(0xef4444).into()
+                    };
                     col = col.child(
                         h_flex()
                             .id(("sb-ds-device", i))
@@ -9270,9 +9310,9 @@ impl Workspace {
                             .text_xs()
                             .text_color(p.text_secondary)
                             .hover(|d| d.bg(p.hover))
-                            .aria_label(format!("{}: {}", t!("Connected device"), device.name))
-                            .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(crate::services::widgets::running_green()))
-                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(device.name.clone()))
+                            .aria_label(format!("{}: {}", t!("Connected device"), display_name))
+                            .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(dot_color))
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(display_name))
                             .when(!device.platform.is_empty(), |d| {
                                 d.child(
                                     div()

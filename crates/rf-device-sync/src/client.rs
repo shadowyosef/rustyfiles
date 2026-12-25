@@ -2,7 +2,7 @@
 //! of clipboard pushes the caller drains.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +10,6 @@ use std::time::Duration;
 use crate::history::{self, SharedHistory};
 use crate::logs::{self, SharedLog};
 use crate::proto::{self, ClipboardText, DeviceInfo, Entry, Message, ModuleState, Peer, Root};
-use crate::trust::{self, SharedTrust, TrustedPeer};
 
 /// How long one TCP attempt may take before it is tried again. The OS
 /// retransmits a lost SYN only after seconds (Windows: 3 s, 9 s, then 21 s),
@@ -21,6 +20,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// through `connect_timeout`, so the worst case for a closed port is this
 /// many seconds - still far below the 20 s one lost SYN would cost.
 const CONNECT_TRIES: u32 = 5;
+
+mod pairing;
 
 /// A connection to one Device Sync server.
 pub struct Client {
@@ -128,145 +129,6 @@ impl Client {
         self.clipboard.drain(..).collect()
     }
 
-    /// Pairs with the PIN the other device shows, and keeps the token.
-    pub fn pair(&mut self, pin: &str) -> Result<Peer, String> {
-        self.send(&Message::PairRequest {
-            pin: pin.to_string(),
-        })?;
-        self.note("PairRequest sent (PIN)");
-        match self.recv_raw()? {
-            Message::PairAccepted { token, peer } => {
-                self.note(format!("PairAccepted: token saved, peer {}", peer.name));
-                self.token = Some(token);
-                self.peer = peer.clone();
-                Ok(peer)
-            }
-            Message::PairRejected { reason } => {
-                self.note(format!("PairRejected: {reason}"));
-                Err(reason)
-            }
-            other => {
-                self.note(format!("unexpected pairing reply: {}", other.kind()));
-                Err(format!("unexpected pairing reply: {}", other.kind()))
-            }
-        }
-    }
-
-    /// Pairs by comparing a 6-digit code on both screens (mutual pairing).
-    ///
-    /// `device` is this device's id and `trust` keeps its token and the
-    /// devices it knows; `approve` shows the code and returns the user's
-    /// answer. The ask goes out first, so the other screen shows the same
-    /// code at once while this user is still deciding; a refusal is sent back
-    /// as `PairRejected` and leaves nothing. On success the other device is
-    /// saved in `trust` (the other side saved us already) and the connection
-    /// is authenticated.
-    pub fn pair_mutual(
-        &mut self,
-        device: &str,
-        trust: &SharedTrust,
-        approve: impl FnOnce(&str) -> bool,
-    ) -> Result<TrustedPeer, String> {
-        let token = trust::ensure_own_token(trust)?;
-        if device.is_empty() || token.is_empty() {
-            return Err("the device id and token are needed to pair".to_string());
-        }
-        let code = crate::pairing::new_code()?;
-        let fingerprint = crate::identity::fingerprint(device);
-        self.send(&Message::PairAsk {
-            peer: self.local.clone(),
-            code: code.clone(),
-            device: device.to_string(),
-            fingerprint: fingerprint.clone(),
-        })?;
-        self.note(format!("PairAsk sent (code {code})"));
-        if !approve(&code) {
-            // The ask is already out: the other side must know it is over.
-            self.send(&Message::PairRejected {
-                reason: "the user rejected".to_string(),
-            })?;
-            self.note("the user rejected: PairRejected sent");
-            return Err("the user rejected".to_string());
-        }
-        self.note("the user approved");
-        self.send(&Message::PairApprove {
-            token: token.clone(),
-            device: device.to_string(),
-            fingerprint,
-        })?;
-        self.note("PairApprove sent");
-        loop {
-            match self.recv_raw()? {
-                Message::PairApprove {
-                    token: peer_token,
-                    device: peer_device,
-                    fingerprint,
-                } => {
-                    // This connection now speaks as the paired device, and
-                    // our own token is what we present next time.
-                    self.token = Some(token);
-                    let trusted = TrustedPeer {
-                        device: peer_device,
-                        name: self.peer.name.clone(),
-                        token: peer_token,
-                        fingerprint,
-                    };
-                    trust::save(trust, trusted.clone())?;
-                    self.note(format!(
-                        "PairApprove received: {} trusted, token saved",
-                        trusted.device
-                    ));
-                    return Ok(trusted);
-                }
-                Message::PairRejected { reason } => {
-                    self.note(format!("PairRejected: {reason}"));
-                    return Err(reason);
-                }
-                Message::Error { message } => {
-                    self.note(format!("pairing error: {message}"));
-                    return Err(message);
-                }
-                Message::Clipboard { text, sensitive } => {
-                    self.keep(ClipboardText { text, sensitive });
-                }
-                other => {
-                    let text = format!("unexpected pairing reply: {}", other.kind());
-                    self.note(text.clone());
-                    return Err(text);
-                }
-            }
-        }
-    }
-
-    /// Asks the connected device to forget this one (`device` is this
-    /// device's id). The caller also removes it from its own trust store:
-    /// see `ServerHandle::unpair`.
-    pub fn unpair(&mut self, device: &str) -> Result<(), String> {
-        self.send(&Message::Unpair {
-            device: device.to_string(),
-        })?;
-        self.note("Unpair sent");
-        loop {
-            match self.recv_raw()? {
-                Message::Unpaired { device: forgotten } => {
-                    if forgotten == device {
-                        self.note("Unpaired: the other side forgot us");
-                        return Ok(());
-                    }
-                    return Err("the other device forgot another device".to_string());
-                }
-                Message::Error { message } => {
-                    self.note(format!("unpair refused: {message}"));
-                    return Err(message);
-                }
-                Message::Clipboard { text, sensitive } => {
-                    self.keep(ClipboardText { text, sensitive });
-                }
-                other => return Err(format!("unexpected unpair reply: {}", other.kind())),
-            }
-        }
-    }
-
     /// Proves an earlier pairing on a fresh connection.
     ///
     /// A wrong token closes the connection on the server, so a failed auth
@@ -323,6 +185,8 @@ impl Client {
         let dest = dest.as_ref();
         self.send(&Message::Read {
             path: path.to_string(),
+            offset: 0,
+            length: None,
         })?;
         if let Some(parent) = dest
             .parent()
@@ -341,6 +205,18 @@ impl Client {
         result
     }
 
+    /// Reads a byte range from `path` into memory, returning `(bytes, total_file_size)`.
+    pub fn read_range(&mut self, path: &str, offset: u64, length: u64) -> Result<(Vec<u8>, u64), String> {
+        self.send(&Message::Read {
+            path: path.to_string(),
+            offset,
+            length: Some(length),
+        })?;
+        let mut out = Vec::with_capacity(length.min(4 * 1024 * 1024) as usize);
+        let total = receive_file(self, &mut out)?;
+        Ok((out, total))
+    }
+
     /// Uploads a local file; the other device must allow writing.
     pub fn write_file(&mut self, path: &str, local: impl AsRef<Path>) -> Result<(), String> {
         let local = local.as_ref();
@@ -350,6 +226,7 @@ impl Client {
         self.send(&Message::Write {
             path: path.to_string(),
             size,
+            offset: 0,
         })?;
         let mut buffer = vec![0u8; proto::CHUNK];
         loop {
@@ -648,7 +525,7 @@ fn connect_tcp(addr: impl ToSocketAddrs) -> Result<TcpStream, String> {
     Err(format!("cannot connect: {last}"))
 }
 
-fn receive_file(client: &mut Client, file: &mut std::fs::File) -> Result<u64, String> {
+fn receive_file(client: &mut Client, file: &mut impl std::io::Write) -> Result<u64, String> {
     loop {
         match client.request()? {
             Message::ReadChunk { data, .. } => {

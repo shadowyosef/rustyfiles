@@ -16,8 +16,7 @@ pub fn script(exe: &Path) -> String {
     format!(
         "$exe = '{exe}'\n\
          netsh advfirewall firewall delete rule name=all program=\"$exe\" | Out-Null\n\
-         netsh advfirewall firewall add rule name=\"rustyfiles (private)\" dir=in action=allow program=\"$exe\" enable=yes profile=private\n\
-         netsh advfirewall firewall add rule name=\"rustyfiles (public)\" dir=in action=allow program=\"$exe\" enable=yes profile=public\n"
+         netsh advfirewall firewall add rule name=\"Shadow RustyFiles\" dir=in action=allow program=\"$exe\" enable=yes profile=private,public\n"
     )
 }
 
@@ -57,8 +56,7 @@ mod tests {
     fn the_script_has_the_path_and_both_profiles() {
         let text = script(Path::new(r"D:\a b\rustyfiles.exe"));
         assert!(text.contains(r"$exe = 'D:\a b\rustyfiles.exe'"));
-        assert!(text.contains("profile=private"));
-        assert!(text.contains("profile=public"));
+        assert!(text.contains("profile=private,public"));
         assert!(text.contains("delete rule name=all"), "the Block rules must go too");
     }
 

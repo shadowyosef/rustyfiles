@@ -37,14 +37,14 @@ pub fn size_text(bytes: u64) -> String {
     format!("{size:.1} {}", ["KB", "MB", "GB", "TB"][unit])
 }
 
-fn storage_text(info: &DeviceInfo) -> String {
+pub(super) fn storage_text(info: &DeviceInfo) -> String {
     if info.storage_total == 0 {
         return t!("Unknown").to_string();
     }
     format!("{} / {}", size_text(info.storage_free), size_text(info.storage_total))
 }
 
-fn battery_text(info: &DeviceInfo) -> String {
+pub(super) fn battery_text(info: &DeviceInfo) -> String {
     // 0 with no charge is "unknown" (a desktop with no battery says the same).
     if info.battery == 0 && !info.charging {
         return t!("Unknown").to_string();
@@ -56,21 +56,21 @@ fn battery_text(info: &DeviceInfo) -> String {
     }
 }
 
-fn network_text(info: &DeviceInfo) -> String {
+pub(super) fn network_text(info: &DeviceInfo) -> String {
     if info.network.trim().is_empty() {
         return t!("Unknown").to_string();
     }
     info.network.clone()
 }
 
-fn uptime_of(info: &DeviceInfo) -> String {
+pub(super) fn uptime_of(info: &DeviceInfo) -> String {
     if info.uptime_secs == 0 {
         return t!("Unknown").to_string();
     }
     uptime_text(info.uptime_secs)
 }
 
-fn permission_text(info: &DeviceInfo) -> String {
+pub(super) fn permission_text(info: &DeviceInfo) -> String {
     if info.permissions.is_empty() {
         return t!("None").to_string();
     }

@@ -31,9 +31,26 @@ use super::widgets;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ControlPanel {
     /// The device card and its services.
-    #[default]
     Cards,
+    #[default]
     Storage,
+    Clipboard,
+    Photos,
+    Notifications,
+    Activity,
+    Apps,
+    Messages,
+    Screen,
+}
+
+/// Which section of the device list (no device open) is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListPanel {
+    #[default]
+    Devices,
+    Nearby,
+    Trusted,
+    ThisDevice,
     Clipboard,
 }
 
@@ -62,14 +79,20 @@ pub struct DeviceSyncUi {
     pub pending: Option<String>,
     /// Which part of the control screen is open.
     pub panel: ControlPanel,
+    /// The storage panel takes the whole page (the bar and functions hide).
+    pub storage_full: bool,
+    /// The section open on the device list (no device selected).
+    pub list_panel: ListPanel,
     /// The clipboard card's tab: false is this device, true the other one.
     pub clipboard_remote: bool,
     /// The storage dual pane.
     pub storage: StorageUi,
     pub history: Vec<ClipboardText>,
+    pub remote_history: Vec<ClipboardText>,
     /// The last text put in (or taken from) the OS clipboard: the once-a-second
     /// poll skips it instead of sending it back.
     pub last_clipboard: Option<String>,
+    pub last_clipboard_image: Option<u64>,
     /// When the clipboard was last read.
     pub last_clip_poll: Option<Instant>,
 }
@@ -96,7 +119,8 @@ impl DeviceSyncUi {
     pub(super) fn close(&mut self) {
         self.selected = None;
         self.pending = None;
-        self.panel = ControlPanel::Cards;
+        self.panel = ControlPanel::Storage;
+        self.storage_full = false;
         self.storage.close();
     }
 
@@ -164,7 +188,7 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
         // With clipboard exchange on, both ways run by themselves: a text
         // received is put in the clipboard, and a text copied here is sent.
         if settings.allow_clipboard {
-            apply = incoming.into_iter().map(|item| item.text).collect();
+            apply = incoming.iter().map(|item| item.text.clone()).collect();
             // One read a second while the page runs: the OS clipboard has no
             // change event to wait on.
             poll_now = ui.last_clip_poll.is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
@@ -179,6 +203,14 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
         changed |= set(&mut ui.connected, connected);
         changed |= set(&mut ui.connected_devices, connected_devices);
         changed |= set(&mut ui.history, history);
+        if !incoming.is_empty() {
+            for item in incoming.iter().rev() {
+                ui.remote_history.retain(|x| x.text != item.text || x.sensitive != item.sensitive);
+                ui.remote_history.insert(0, item.clone());
+            }
+            ui.remote_history.truncate(20);
+            changed = true;
+        }
         changed |= set(&mut ui.nearby, nearby);
         changed |= set(&mut ui.trusted, trusted);
         changed |= set(&mut ui.auto_connected, auto_connected);
@@ -188,11 +220,14 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
             ui.pairing_dialog = None;
         }
     }
-    // A picked device that has connected since opens from waiting.
+    // A picked device that has connected since opens from waiting and loads Storage.
     if let Some(pending) = view.device_sync_ui.pending.clone()
         && view.device_sync.is_connected(&pending)
     {
         view.device_sync_ui.pending = None;
+        if view.device_sync_ui.panel == ControlPanel::Storage {
+            view.storage_open(cx);
+        }
         changed = true;
     }
     for text in apply {
@@ -203,33 +238,72 @@ pub(super) fn refresh(view: &mut ServicesView, cx: &mut Context<ServicesView>) -
     if poll_now {
         let first = view.device_sync_ui.last_clip_poll.is_none();
         view.device_sync_ui.last_clip_poll = Some(Instant::now());
-        let text = cx.read_from_clipboard().and_then(|item| item.text().map(|text| text.to_string()));
+        let clip = cx.read_from_clipboard();
+        let text = clip.as_ref().and_then(|item| item.text().map(|text| text.to_string()));
+        let image = clip.as_ref().and_then(|item| {
+            item.entries().iter().find_map(|e| match e {
+                gpui::ClipboardEntry::Image(img) => Some(img.clone()),
+                _ => None,
+            })
+        });
+        let img_hash = image.as_ref().map(|img| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            img.bytes().hash(&mut h);
+            h.finish()
+        });
         if first {
             // The first read is only the baseline: opening the page never
             // sends what was copied before it.
             view.device_sync_ui.last_clipboard = text;
-        } else if let Some(text) = text {
-            let new = clipboard_is_new(view.device_sync_ui.last_clipboard.as_deref(), &text);
-            if new {
-                view.device_sync_ui.last_clipboard = Some(text.clone());
+            view.device_sync_ui.last_clipboard_image = img_hash;
+        } else {
+            if let Some(text) = text {
+                let new = clipboard_is_new(view.device_sync_ui.last_clipboard.as_deref(), &text);
+                if new {
+                    view.device_sync_ui.last_clipboard = Some(text.clone());
+                    let runtime = view.device_sync.clone();
+                    // One device picked is the target; none, every device.
+                    let target = view.device_sync_ui.selected.clone();
+                    cx.spawn(async move |_this, cx| {
+                        cx.background_executor()
+                            .spawn(async move {
+                                match target {
+                                    Some(target) => {
+                                        runtime.send_clipboard_to(&target, &text);
+                                    }
+                                    None => {
+                                        runtime.send_clipboard(&text);
+                                    }
+                                }
+                            })
+                            .await;
+                    })
+                    .detach();
+                }
+            }
+            if let (Some(img), Some(hash)) = (image, img_hash)
+                && view.device_sync_ui.last_clipboard_image != Some(hash)
+            {
+                view.device_sync_ui.last_clipboard_image = Some(hash);
                 let runtime = view.device_sync.clone();
-                // One device picked is the target; none, every device.
-                let target = view.device_sync_ui.selected.clone();
-                cx.spawn(async move |_this, cx| {
-                    cx.background_executor()
-                        .spawn(async move {
-                            match target {
-                                Some(target) => {
-                                    runtime.send_clipboard_to(&target, &text);
-                                }
-                                None => {
-                                    runtime.send_clipboard(&text);
-                                }
-                            }
-                        })
-                        .await;
-                })
-                .detach();
+                if let Some(target) = view.device_sync_ui.selected.clone() {
+                    cx.spawn(async move |_this, cx| {
+                        cx.background_executor()
+                            .spawn(async move {
+                                use base64::Engine as _;
+                                let b64 = base64::engine::general_purpose::STANDARD.encode(img.bytes());
+                                let _ = runtime.send_module_sync(
+                                    &target,
+                                    "clipboard",
+                                    "image",
+                                    serde_json::json!({ "mime": "image/png", "data": b64 }),
+                                );
+                            })
+                            .await;
+                    })
+                    .detach();
+                }
             }
         }
     }
@@ -260,30 +334,182 @@ fn clipboard_is_new(last: Option<&str>, text: &str) -> bool {
 }
 
 pub fn render(view: &mut ServicesView, p: &Palette, window: &mut Window, cx: &mut Context<ServicesView>) -> AnyElement {
-    let mut body = v_flex().id("svc-device-sync").flex_1().min_h_0().overflow_y_scroll().px_5().py_4().gap_3();
+    // The storage pane in full: the page's own header goes with the bar, so
+    // the two file lists get the whole page.
+    if let Some(target) = view.device_sync_ui.selected.clone()
+        && view.device_sync_ui.storage_full
+        && matches!(view.device_sync_ui.panel, ControlPanel::Storage | ControlPanel::Photos)
+    {
+        return v_flex()
+            .id("svc-device-sync")
+            .size_full()
+            .min_h_0()
+            .p_2()
+            .child(device_sync_control::render(view, &target, p, cx))
+            .into_any_element();
+    }
+    let mut body = v_flex().id("svc-device-sync").size_full().min_h_0().px_5().py_4().gap_3();
     body = body.child(header(view, p, cx));
     if let Some(error) = view.error.clone() {
-        body = body.child(div().text_xs().text_color(p.danger).child(error));
+        body = body.child(div().text_xs().text_color(p.danger).truncate().child(error));
     }
     if let Some(notice) = view.notice.clone() {
-        body = body.child(div().text_xs().text_color(p.text_secondary).child(notice));
+        body = body.child(div().text_xs().text_color(p.text_secondary).truncate().child(notice));
     }
     if let Some(target) = view.device_sync_ui.selected.clone() {
         body = body.child(device_sync_control::render(view, &target, p, cx));
     } else {
-        body = body.child(connect_empty(view, p, cx));
-        body = body.child(this_device(view, p, cx));
-        body = body.child(device_sync_nearby::nearby(view, p, cx));
-        body = body.child(device_sync_nearby::trusted(view, p, cx));
-        body = body.child(devices(view, p, cx));
-        body = body.child(device_sync_clipboard::render(view, p, cx));
+        body = body.child(list_screen(view, p, cx));
     }
     open_pairing_dialog(view, window, cx);
     body.into_any_element()
 }
 
+/// The device list (no device open): a compact bar for this device, a row of
+/// section chips, and the open section in the rest of the page.
+fn list_screen(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    let active = view.device_sync_ui.list_panel;
+    let address = view.device_sync_ui.address.clone();
+    let pin = view.device_sync_ui.pin.clone();
+    let running = view.device_sync_ui.running;
+    let copy = address.clone();
+    let connected = !view.device_sync_ui.connected.is_empty();
+    let paired = view.device_sync_ui.peers.len();
+    let nearby = view.device_sync_ui.nearby.len();
+    let trusted = view.device_sync_ui.trusted.len();
+    let history = view.device_sync_ui.history.len();
+
+    let identity = h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .size(px(30.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .bg(p.accent.opacity(0.14))
+                .child(Icon::new(L::Monitor).size(px(16.)).text_color(p.accent)),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().min_w_0().truncate().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("This device")))
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(div().size(px(8.)).rounded_full().bg(if running { widgets::running_green() } else { p.text_tertiary }))
+                                .child(div().text_xs().text_color(p.text_secondary).child(if running { t!("Running") } else { t!("Stopped") })),
+                        ),
+                )
+                .child(div().text_xs().text_color(p.text_tertiary).truncate().child(address)),
+        )
+        .child(
+            widgets::icon_button("ds-copy", L::Copy, "Copy address", p).on_click(cx.listener(move |v, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                v.notice = Some(t!("Address copied").to_string());
+                cx.notify();
+            })),
+        )
+        .child(div().flex_1())
+        .when(running && !pin.is_empty(), |row| {
+            row.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.hover)
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(format!("{}: {pin}", t!("PIN"))),
+            )
+        })
+        .child(
+            widgets::button("ds-add-top", t!("Add device"), false, p)
+                .on_click(cx.listener(|v, _, window, cx| v.device_sync_add(window, cx))),
+        );
+
+    let total_devices = paired + nearby + trusted;
+    let label = |name: &str, count: usize| if count > 0 { format!("{name} ({count})") } else { name.to_string() };
+    let chips = h_flex()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .items_center()
+        .flex_wrap()
+        .child(
+            device_sync_control::function_chip("ds-tab-devices", L::Monitor, label(t!("Devices"), total_devices), active == ListPanel::Devices, true, false, p)
+                .on_click(cx.listener(|v, _, _, cx| v.device_sync_list_panel(ListPanel::Devices, cx))),
+        )
+        .child(
+            device_sync_control::function_chip("ds-tab-clipboard", L::ClipboardCopy, label(t!("Clipboard"), history), active == ListPanel::Clipboard, true, false, p)
+                .on_click(cx.listener(|v, _, _, cx| v.device_sync_list_panel(ListPanel::Clipboard, cx))),
+        )
+        .child(
+            device_sync_control::function_chip("ds-tab-this", L::Settings, t!("This device").to_string(), active == ListPanel::ThisDevice, true, false, p)
+                .on_click(cx.listener(|v, _, _, cx| v.device_sync_list_panel(ListPanel::ThisDevice, cx))),
+        );
+
+    let bar = v_flex()
+        .flex_shrink_0()
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(p.border)
+        .bg(p.tile_bg)
+        .child(v_flex().p_3().gap_2().child(identity))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(chips);
+
+    let panel: AnyElement = match active {
+        ListPanel::Devices => v_flex()
+            .id("ds-panel-devices")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .when(!connected, |column| column.child(connect_empty(view, p, cx)))
+            .child(devices(view, p, cx))
+            .child(device_sync_nearby::trusted(view, p, cx))
+            .child(device_sync_nearby::nearby(view, p, cx))
+            .into_any_element(),
+        ListPanel::Nearby => v_flex()
+            .id("ds-panel-nearby")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(device_sync_nearby::nearby(view, p, cx))
+            .into_any_element(),
+        ListPanel::Trusted => v_flex()
+            .id("ds-panel-trusted")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(device_sync_nearby::trusted(view, p, cx))
+            .into_any_element(),
+        ListPanel::ThisDevice => v_flex()
+            .id("ds-panel-this")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(this_device_settings(view, p, cx))
+            .into_any_element(),
+        ListPanel::Clipboard => device_sync_clipboard::render(view, p, cx),
+    };
+
+    v_flex().flex_1().min_h_0().gap_3().child(bar).child(panel).into_any_element()
+}
+
 /// What a page with nothing connected offers: the one way in.
-fn connect_empty(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+fn connect_empty(view: &mut ServicesView, p: &Palette, _cx: &mut Context<ServicesView>) -> AnyElement {
     if !view.device_sync_ui.connected.is_empty() {
         return div().into_any_element();
     }
@@ -291,9 +517,6 @@ fn connect_empty(view: &mut ServicesView, p: &Palette, cx: &mut Context<Services
         .gap_2()
         .items_start()
         .child(div().text_sm().text_color(p.text_secondary).child(t!("No device is connected.")))
-        .child(widgets::button("ds-connect-device", t!("Connect a device"), true, p).on_click(cx.listener(|v, _, window, cx| {
-            v.device_sync_add(window, cx)
-        })))
         .into_any_element()
 }
 
@@ -324,6 +547,7 @@ fn header(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
     let running = view.device_sync_ui.running;
     let connected = view.device_sync_ui.connected_devices.first().map(|device| device.name.clone());
     h_flex()
+        .flex_shrink_0()
         .gap_3()
         .items_center()
         .child(
@@ -358,6 +582,15 @@ fn header(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) 
 }
 
 pub(super) fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    this_device_card(view, p, cx, true)
+}
+
+/// This device's own settings without the address row (the list's bar has it).
+pub(super) fn this_device_settings(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>) -> AnyElement {
+    this_device_card(view, p, cx, false)
+}
+
+fn this_device_card(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>, identity: bool) -> AnyElement {
     let settings = view.device_sync.settings();
     let address = view.device_sync_ui.address.clone();
     let pin = view.device_sync_ui.pin.clone();
@@ -367,27 +600,30 @@ pub(super) fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context
     // What the server would share: the file's list, or the home folder.
     let folders = view.device_sync.shared_roots().len();
     let copy = address.clone();
-    let body = v_flex()
-        .gap_2()
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(address))
-                .child(widgets::icon_button("ds-copy", L::Copy, "Copy address", p).on_click(cx.listener(move |v, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    v.notice = Some(t!("Address copied").to_string());
-                    cx.notify();
-                }))),
-        )
-        .child(
-            h_flex()
-                .gap_4()
-                .text_xs()
-                .text_color(p.text_secondary)
-                .child(format!("{}: {folders}", t!("Shared folders")))
-                .when(running && !pin.is_empty(), |row| row.child(format!("{}: {pin}", t!("PIN")))),
-        )
+    let mut body = v_flex().gap_2();
+    if identity {
+        body = body
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(address))
+                    .child(widgets::icon_button("ds-copy", L::Copy, "Copy address", p).on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        v.notice = Some(t!("Address copied").to_string());
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .text_xs()
+                    .text_color(p.text_secondary)
+                    .child(format!("{}: {folders}", t!("Shared folders")))
+                    .when(running && !pin.is_empty(), |row| row.child(format!("{}: {pin}", t!("PIN")))),
+            );
+    }
+    body = body
         .child(shared_folders(view, p, cx))
         .child(
             widgets::switch_row("ds-allow-write", allow_write, t!("Let paired devices write into the shared folders").to_string(), p)
@@ -397,9 +633,8 @@ pub(super) fn this_device(view: &mut ServicesView, p: &Palette, cx: &mut Context
             widgets::switch_row("ds-allow-clip", allow_clipboard, t!("Let paired devices exchange clipboard text with me").to_string(), p)
                 .on_click(cx.listener(|v, _, _, cx| v.device_sync_toggle_allow_clipboard(cx))),
         )
-        .when(running, |col| col.child(div().text_xs().text_color(p.text_tertiary).child(t!("A changed setting applies the next time the server starts."))))
-        .into_any_element();
-    card(L::Monitor, t!("This device").to_string(), None, body, p)
+        .when(running, |col| col.child(div().text_xs().text_color(p.text_tertiary).child(t!("A changed setting applies the next time the server starts."))));
+    card(L::Monitor, t!("This device").to_string(), None, body.into_any_element(), p).into_any_element()
 }
 
 /// The shared folders, each with its state and an X, and the Add folder
@@ -509,11 +744,10 @@ fn devices(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesView>)
         }
         rows = rows.child(row);
     }
-    let add = widgets::button("ds-add", t!("Add device"), false, p).on_click(cx.listener(|v, _, window, cx| v.device_sync_add(window, cx)));
-    card(L::Monitor, t!("Devices").to_string(), Some(add.into_any_element()), rows.into_any_element(), p)
+    card(L::Monitor, t!("Devices").to_string(), None, rows.into_any_element(), p).into_any_element()
 }
 
-pub(super) fn card(icon: L, title: String, end: Option<AnyElement>, body: AnyElement, p: &Palette) -> AnyElement {
+pub(super) fn card(icon: L, title: String, end: Option<AnyElement>, body: AnyElement, p: &Palette) -> Div {
     v_flex()
         .rounded(theme::RADIUS)
         .border_1()
@@ -531,7 +765,6 @@ pub(super) fn card(icon: L, title: String, end: Option<AnyElement>, body: AnyEle
                 .children(end),
         )
         .child(body)
-        .into_any_element()
 }
 
 /// A free file name in `dir`: `a.txt`, `a (2).txt`, ... so a download never
@@ -587,6 +820,14 @@ mod tests {
         // A path is not a name: only its last part is used.
         assert_eq!(free_path(&dir, "x/c.txt").file_name().unwrap(), "c.txt");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_screen_leaves_the_full_storage() {
+        let mut ui = DeviceSyncUi { panel: super::ControlPanel::Storage, storage_full: true, ..DeviceSyncUi::default() };
+        ui.close();
+        assert_eq!(ui.panel, super::ControlPanel::Storage);
+        assert!(!ui.storage_full, "the next device opens on storage, not on a full storage");
     }
 
     #[test]

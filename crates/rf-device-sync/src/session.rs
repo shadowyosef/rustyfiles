@@ -339,7 +339,7 @@ fn converse(
                     Err(message) => reply(out, &Message::Error { message })?,
                 }
             }
-            Message::Read { path } => {
+            Message::Read { path, offset, length } => {
                 if !authorized {
                     deny(out)?;
                     continue;
@@ -354,19 +354,26 @@ fn converse(
                             },
                         )
                     };
-                    files::read_file(&shared.roots, &path, &mut chunk)
+                    files::read_file_range(&shared.roots, &path, offset, length, &mut chunk)
                 };
                 match result {
-                    Ok(size) => reply(out, &Message::ReadDone { path, size })?,
+                    Ok((size, total)) => reply(
+                        out,
+                        &Message::ReadDone {
+                            path,
+                            size,
+                            total: Some(total),
+                        },
+                    )?,
                     Err(message) => reply(out, &Message::Error { message })?,
                 }
             }
-            Message::Write { path, size } => {
+            Message::Write { path, size, offset } => {
                 if !authorized {
                     deny(out)?;
                     continue;
                 }
-                incoming::receive_write(shared, input, out, path, size)?;
+                incoming::receive_write(shared, input, out, path, size, offset)?;
             }
             Message::Mkdir { path } => {
                 if !authorized {

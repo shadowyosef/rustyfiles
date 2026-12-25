@@ -53,6 +53,9 @@ struct Inner {
     /// Device ids with a connection kept open by auto-connect or pairing.
     connected: HashSet<String>,
     clients: HashMap<String, Client>,
+    /// Device ids whose `Client` is temporarily checked out by `with_client`
+    /// or `send_clipboard` so `is_connected` and `auto_connect` stay stable.
+    in_flight: HashSet<String>,
     pairing: Option<PairingCode>,
     /// Where the pairing thread waits for the dialog's answer.
     answer: Option<mpsc::Sender<bool>>,
@@ -96,6 +99,7 @@ impl DeviceSyncLan {
                 trusted,
                 connected: HashSet::new(),
                 clients: HashMap::new(),
+                in_flight: HashSet::new(),
                 pairing: None,
                 answer: None,
                 auto_connecting: false,
@@ -177,17 +181,42 @@ impl DeviceSyncLan {
         connected
     }
 
-    /// Whether a connection to `device` is kept open.
+    /// Whether a connection to `device` is kept open (or temporarily in use).
     pub fn is_connected(&self, device: &str) -> bool {
-        lock(&self.inner).clients.contains_key(device)
+        let inner = lock(&self.inner);
+        inner.clients.contains_key(device) || inner.in_flight.contains(device)
     }
+
+fn is_connection_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("10054")
+        || lower.contains("10053")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("connection aborted")
+        || lower.contains("unexpected eof")
+        || lower.contains("eof")
+        || lower.contains("not connected")
+}
 
     /// Runs `work` on the kept-open connection to `device` with no lock held
     /// (the call may wait on the network for as long as the other device takes).
     pub fn with_client<T>(&self, device: &str, work: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, String> {
-        let mut client = lock(&self.inner).clients.remove(device).ok_or_else(|| t!("Connect to the device first").to_string())?;
+        let mut client = {
+            let mut inner = lock(&self.inner);
+            let client = inner.clients.remove(device).ok_or_else(|| t!("Connect to the device first").to_string())?;
+            inner.in_flight.insert(device.to_string());
+            client
+        };
         let result = work(&mut client);
-        lock(&self.inner).clients.insert(device.to_string(), client);
+        let drop_dead = matches!(&result, Err(e) if Self::is_connection_error(e));
+        let mut inner = lock(&self.inner);
+        inner.in_flight.remove(device);
+        if drop_dead {
+            inner.connected.remove(device);
+        } else {
+            inner.clients.insert(device.to_string(), client);
+        }
         result
     }
 
@@ -205,13 +234,28 @@ impl DeviceSyncLan {
     /// Sends clipboard text on every kept-open connection; how many took it.
     /// Blocking (each waits for its echo): run it off the interface thread.
     pub fn send_clipboard(&self, text: &str) -> usize {
-        let clients: Vec<(String, Client)> = std::mem::take(&mut lock(&self.inner).clients).into_iter().collect();
+        let clients: Vec<(String, Client)> = {
+            let mut inner = lock(&self.inner);
+            let taken = std::mem::take(&mut inner.clients);
+            for id in taken.keys() {
+                inner.in_flight.insert(id.clone());
+            }
+            taken.into_iter().collect()
+        };
         let mut sent = 0;
         for (device, mut client) in clients {
-            if client.send_clipboard(text).is_ok() {
+            let result = client.send_clipboard(text);
+            let drop_dead = matches!(&result, Err(e) if Self::is_connection_error(e));
+            if result.is_ok() {
                 sent += 1;
             }
-            lock(&self.inner).clients.insert(device, client);
+            let mut inner = lock(&self.inner);
+            inner.in_flight.remove(&device);
+            if drop_dead {
+                inner.connected.remove(&device);
+            } else {
+                inner.clients.insert(device, client);
+            }
         }
         sent
     }
@@ -327,7 +371,17 @@ impl DeviceSyncLan {
     /// clients open (`auto_connect_due` must have said yes). Blocking.
     pub fn auto_connect(&self, local: &Peer) {
         let trust = self.trust();
-        let mut connected = lock(&self.inner).connected.clone();
+        let mut connected: HashSet<String> = {
+            let mut inner = lock(&self.inner);
+            let live: HashSet<String> = inner
+                .clients
+                .keys()
+                .chain(inner.in_flight.iter())
+                .cloned()
+                .collect();
+            inner.connected.retain(|id| live.contains(id));
+            inner.connected.clone()
+        };
         let result = {
             let mut guard = lock(&self.discovery);
             match guard.as_mut() {
