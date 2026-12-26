@@ -141,7 +141,20 @@ impl DupesView {
             self.ticks = out
                 .groups
                 .iter()
-                .map(|g| spare_system(&g.files, if newest { keep_newest(&g.files) } else { keep_oldest(&g.files) }))
+                .map(|g| if newest { keep_newest(&g.files) } else { keep_oldest(&g.files) })
+                .collect();
+            self.note = None;
+            cx.notify();
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let State::Done { out, .. } = &self.state {
+            let all_selected = self.ticks.iter().flatten().all(|&t| t);
+            self.ticks = out
+                .groups
+                .iter()
+                .map(|g| vec![!all_selected; g.files.len()])
                 .collect();
             self.note = None;
             cx.notify();
@@ -447,7 +460,8 @@ impl DupesView {
                 div().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(folder.to_string_lossy().into_owned()),
             ))
             .when(has, |d| {
-                d.child(btn("dup-newest", p, t!("En yenisini sakla"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(true, cx))))
+                d.child(btn("dup-select-all", p, t!("Tümünü seç"), false, true).on_click(cx.listener(|v, _, _, cx| v.select_all(cx))))
+                    .child(btn("dup-newest", p, t!("En yenisini sakla"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(true, cx))))
                     .child(btn("dup-oldest", p, t!("En eskisini sakla"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(false, cx))))
             })
             .child(btn("dup-again", p, t!("Yeniden ara"), false, true).on_click(cx.listener(|v, _, _, cx| v.start(cx))))

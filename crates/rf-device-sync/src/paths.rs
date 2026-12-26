@@ -32,6 +32,7 @@ pub fn shared_roots(roots: &[PathBuf]) -> Vec<SharedRoot> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|name| !name.is_empty())
+            .or_else(|| drive_label(&path))
             .unwrap_or_else(|| "root".to_string());
         // Two shared folders may have the same name; the virtual labels
         // must stay unique or a request could not say which one it means.
@@ -44,6 +45,18 @@ pub fn shared_roots(roots: &[PathBuf]) -> Vec<SharedRoot> {
         out.push(SharedRoot { label, path });
     }
     out
+}
+
+/// Extracts a readable drive letter label (e.g. `C`, `D`) for Windows drive roots
+/// whose `file_name()` is `None` (including canonicalized `\\?\C:\` paths).
+fn drive_label(path: &Path) -> Option<String> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some((bytes[0].to_ascii_uppercase() as char).to_string());
+    }
+    None
 }
 
 /// Normalises a peer-supplied relative path.

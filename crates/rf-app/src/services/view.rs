@@ -22,7 +22,7 @@ use super::remote_page::RemoteShare;
 use super::runtime::{self, Prefs, ShareRuntime};
 use super::share_client::ShareClient;
 use super::{
-    azkar_island, azkar_page, azkar_runtime, device_sync_page, device_sync_runtime, forms, header, mount, remote_page, share_page, sync, sync_page,
+    azkar_island, azkar_page, azkar_runtime, device_sync_page, device_sync_runtime, docfetcher_page, forms, header, mount, remote_page, share_page, sync, sync_page,
     sync_runtime, system_forms, system_page, system_runtime,
 };
 
@@ -58,6 +58,10 @@ pub struct ServicesView {
     pub(super) current: Option<(String, usize)>,
     /// The Azkar page's search box (made on its first draw: an input needs a window).
     pub(super) azkar_search: Option<Entity<InputState>>,
+    /// DocFetcher free text inputs (search query, size filter, path filter).
+    pub(super) df_search: Option<Entity<InputState>>,
+    pub(super) df_size: Option<Entity<InputState>>,
+    pub(super) df_path: Option<Entity<InputState>>,
     /// The folder-sync service: its runtime, the jobs and states the page
     /// draws, and the job whose log is open.
     pub(super) sync: sync_runtime::SyncRuntime,
@@ -160,6 +164,9 @@ impl ServicesView {
             azkar_store,
             current: None,
             azkar_search: None,
+            df_search: None,
+            df_size: None,
+            df_path: None,
             sync,
             sync_jobs,
             sync_states,
@@ -1103,6 +1110,7 @@ impl Render for ServicesView {
             "system" => system_page::render(self, &p, cx),
             "azkar" => azkar_page::render(self, &p, window, cx),
             "sync" => sync_page::render(self, &p, cx),
+            "docfetcher" => docfetcher_page::render(self, &p, window, cx),
             "device-sync" => device_sync_page::render(self, &p, window, cx),
             _ => {
                 self.ensure_qr();

@@ -9225,6 +9225,19 @@ impl Workspace {
                 &[],
             ));
             col = col.child(self.sidebar_item(
+                "sb-docfetcher".into(),
+                L::Search,
+                p.accent,
+                "DocFetcher".into(),
+                Location::Service("docfetcher".into()),
+                matches!(&cur, Location::Service(id) if id == "docfetcher"),
+                false,
+                None,
+                p,
+                cx,
+                &[],
+            ));
+            col = col.child(self.sidebar_item(
                 "sb-system".into(),
                 L::ChartPie,
                 p.accent,
@@ -9295,6 +9308,9 @@ impl Workspace {
                     } else {
                         rgb(0xef4444).into()
                     };
+                    let picked_drop = picked.clone();
+                    let drop_bg = p.selection;
+                    let drop_border = p.accent;
                     col = col.child(
                         h_flex()
                             .id(("sb-ds-device", i))
@@ -9310,6 +9326,39 @@ impl Workspace {
                             .text_xs()
                             .text_color(p.text_secondary)
                             .hover(|d| d.bg(p.hover))
+                            .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                                s.bg(drop_bg).border_1().border_color(drop_border)
+                            })
+                            .on_drop(move |paths: &ExternalPaths, _, _| {
+                                let target_addr = picked_drop.clone();
+                                let files: Vec<std::path::PathBuf> = paths.paths().to_vec();
+                                std::thread::spawn(move || {
+                                    let rt = crate::services::device_sync_runtime::runtime();
+                                    let root = rt
+                                        .roots(&target_addr)
+                                        .ok()
+                                        .and_then(|list| list.into_iter().next())
+                                        .map(|r| r.label)
+                                        .unwrap_or_default();
+                                    for local in files {
+                                        if !local.is_file() {
+                                            continue;
+                                        }
+                                        let name = local
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| "file".to_string());
+                                        let remote = if root.is_empty() {
+                                            format!("Download/ShadowNotch/{name}")
+                                        } else {
+                                            format!("{root}/Download/ShadowNotch/{name}")
+                                        };
+                                        if let Err(err) = rt.write_file(&target_addr, &remote, &local) {
+                                            log::warn!("device sync drop send failed: {err}");
+                                        }
+                                    }
+                                });
+                            })
                             .aria_label(format!("{}: {}", t!("Connected device"), display_name))
                             .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(dot_color))
                             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(display_name))

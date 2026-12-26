@@ -19,16 +19,26 @@ crates/share-core/           Shadow Notch's Web Share engine, vendored whole
   web/                       the full web page (HTML/CSS/JS) a phone opens
   tests/                     its own tests
 
-crates/notch-link/           Shadow Notch's Link protocol, vendored
-crates/notch-link-proto/     its wire types
-crates/notch-relay/          the relay that pairs two peers by room
+crates/rf-device-sync/        Device Sync core (byte-for-byte shared with Shadow Notch)
 crates/rf-sysmon/            the System monitor (CPU, RAM, disks, network, quota),
                              headless and portable (no GPUI)
 crates/rf-azkar/             Azkar's engine: adhkar, tasbih, routines, daily
                              counters, reminders and their schedule (no GPUI)
 crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
-  link_runtime.rs            Link's identity, listener, code and trusted devices
+  device_sync_runtime.rs     Device Sync server/client runtime, settings, trust store, auto-connect
+  device_sync_lan.rs         UDP discovery beacon and LAN client helpers
+  device_sync_nearby.rs      nearby/trusted device actions and mutual pairing
+  device_sync_peers.rs       legacy PIN peers persistence (peers.toml) and selected device
+  device_sync_actions.rs     UI actions for Device Sync
+  device_sync_page.rs        Device Sync service page state and routing
+  device_sync_control.rs     paired device control screen
+  device_sync_storage.rs     dual-pane storage browser UI
+  device_sync_storage_ops.rs storage file operations (list/read/write/mkdir/rename/delete)
+  device_sync_clipboard.rs   clipboard history UI (local/remote tabs)
+  device_sync_this.rs        this-device settings panel
+  device_sync_info.rs        DeviceInfo collection (battery/storage/network/uptime)
+  device_sync_forms.rs       Device Sync dialogs
   view.rs                    ServicesView (a Location::Service tab)
   header.rs                  Web Share's state, address + copy/open, Start/Stop, Settings, Refresh
   share_page.rs              QR, shared folders, available devices
@@ -42,9 +52,7 @@ crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
   azkar_page.rs              the Azkar page (counters, routines, reminders)
   azkar_forms.rs             the Azkar settings dialog
   azkar_island.rs            the reminder island window (and the toast it can post)
-  link_page.rs               Link's start/stop, code + QR, approval, trusted devices
-  link_channels.rs           connected devices: clipboard, files in and out, notices
-  input.rs                   the pointer / keyboard a linked device sends (off by default)
+  firewall.rs                Windows Firewall private-profile rule helper (UAC)
   forms.rs                   the settings dialog (prompt::show_form body)
   qr.rs                      the QR code of an address or a pairing text
   widgets.rs                 the page's small pieces
@@ -155,3 +163,8 @@ trusted home LAN, not on public Wi-Fi. HTTPS is a later step.
 cargo test -p rf-services        # config, path guard, auth, ranges, page, HTTP end to end
 cargo test -p rf-core           # the Location arms
 ```
+
+## DocFetcher (`crates/rf-docfetcher`)
+- **Crate:** `crates/rf-docfetcher` (Tantivy full-text index + parsers for DWG, PDF, Office, Text).
+- **Service files:** `crates/rf-app/src/services/docfetcher_runtime.rs`, `crates/rf-app/src/services/docfetcher_page.rs`.
+- **Hooks:** `Cargo.toml` (workspace member), `crates/rf-app/Cargo.toml` (dependency), `crates/rf-app/src/services/mod.rs` & `view.rs` (service routing), `crates/rf-app/src/workspace.rs` (`sb-docfetcher` inside `SN-BEGIN services` / `SN-END services`).

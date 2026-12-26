@@ -55,6 +55,8 @@ pub mod device_sync_storage_model;
 pub mod device_sync_storage_ops;
 pub mod device_sync_storage_xops;
 pub mod device_sync_this;
+pub mod docfetcher_page;
+pub mod docfetcher_runtime;
 pub mod firewall;
 pub mod forms;
 pub mod header;

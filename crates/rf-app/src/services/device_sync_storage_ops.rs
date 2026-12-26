@@ -440,13 +440,16 @@ fn upload_tree(runtime: &device_sync_runtime::DeviceSyncRuntime, target: &str, l
     } else {
         let size = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
         let id = super::device_sync_transfers::start_transfer(name.clone(), size, Some(local.to_path_buf()));
+        let t0 = std::time::Instant::now();
         let res = runtime.write_file(target, &remote, local);
+        let elapsed = t0.elapsed().as_secs_f64().max(0.05);
+        let avg_speed = (size as f64 / elapsed) as u64;
         let status = if res.is_ok() {
             super::device_sync_transfers::TransferStatus::Done
         } else {
             super::device_sync_transfers::TransferStatus::Error
         };
-        super::device_sync_transfers::update_transfer(id, size, 0, status);
+        super::device_sync_transfers::update_transfer(id, size, avg_speed, status);
         res
     }
 }
@@ -456,14 +459,41 @@ fn download_tree(runtime: &device_sync_runtime::DeviceSyncRuntime, target: &str,
     if !is_dir {
         let name = local.file_name().and_then(|n| n.to_str()).unwrap_or(remote).to_string();
         let id = super::device_sync_transfers::start_transfer(name, 0, Some(local.to_path_buf()));
+        let done_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_bg = done_flag.clone();
+        let local_bg = local.to_path_buf();
+        std::thread::spawn(move || {
+            let mut last_bytes = 0u64;
+            let mut last_time = std::time::Instant::now();
+            while !done_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if let Ok(meta) = std::fs::metadata(&local_bg) {
+                    let cur = meta.len();
+                    let dt = last_time.elapsed().as_secs_f64().max(0.05);
+                    let speed = ((cur.saturating_sub(last_bytes)) as f64 / dt) as u64;
+                    last_bytes = cur;
+                    last_time = std::time::Instant::now();
+                    super::device_sync_transfers::update_transfer(
+                        id,
+                        cur,
+                        speed,
+                        super::device_sync_transfers::TransferStatus::Active,
+                    );
+                }
+            }
+        });
+        let t0 = std::time::Instant::now();
         let res = runtime.read_to_file(target, remote, local);
+        done_flag.store(true, std::sync::atomic::Ordering::Relaxed);
         let size = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+        let elapsed = t0.elapsed().as_secs_f64().max(0.05);
+        let avg_speed = (size as f64 / elapsed) as u64;
         let status = if res.is_ok() {
             super::device_sync_transfers::TransferStatus::Done
         } else {
             super::device_sync_transfers::TransferStatus::Error
         };
-        super::device_sync_transfers::update_transfer(id, size, 0, status);
+        super::device_sync_transfers::update_transfer(id, size, avg_speed, status);
         res?;
         return Ok(());
     }

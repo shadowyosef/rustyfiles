@@ -4042,5 +4042,11 @@
  "1aaf57aa": "انقل إلى هنا",
  "6964bb19": "تنزيل",
  "dd35e0f4": "حذف نهائي؟",
- "137b8013": "أُرسل الرن"
+ "137b8013": "أُرسل الرن",
+ "DocFetcher": "البحث في المستندات",
+ "Search inside files (DWG, PDF, DOCX, Text)...": "ابحث داخل الملفات (DWG, PDF, DOCX, Text)...",
+ "Select Path...": "تحديد مسار...",
+ "Entire PC": "الجهاز كامل",
+ "Match Location": "مكان التطابق",
+ "Match Snippet": "مقتطف النص"
 }

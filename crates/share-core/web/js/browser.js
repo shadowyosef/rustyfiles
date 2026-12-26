@@ -258,18 +258,63 @@ SN.browser = (function () {
     }
   }
 
+  const treeState = { expanded: {}, children: {} };
+
+  async function toggleTree(rootId, path) {
+    const key = rootId + ':' + path;
+    if (treeState.expanded[key]) {
+      treeState.expanded[key] = false;
+      renderRoots();
+      return;
+    }
+    treeState.expanded[key] = true;
+    if (!treeState.children[key]) {
+      try {
+        const res = await SN.api.list(rootId, path);
+        treeState.children[key] = (res.entries || []).filter((e) => e.kind === 'dir');
+      } catch (_) {
+        treeState.children[key] = [];
+      }
+    }
+    renderRoots();
+  }
+
+  function renderTreeNode(rootId, path, label, depth) {
+    const key = rootId + ':' + path;
+    const isOpen = !!treeState.expanded[key];
+    const active = rootId === st().rootId && path === (st().path || '');
+    const indent = depth * 14;
+    let html =
+      '<div class="tree-node" style="padding-inline-start:' + indent + 'px">' +
+      '<button class="tree-toggle" data-tree-toggle="' + SN.escape(key) +
+      '" data-tree-root="' + SN.escape(rootId) + '" data-tree-path="' + SN.escape(path) + '">' +
+      (isOpen ? '▾' : '▸') + '</button>' +
+      '<button class="root-item' + (active ? ' active' : '') +
+      '" data-nav-root="' + SN.escape(rootId) + '" data-nav-path="' + SN.escape(path) + '">' +
+      SN.icon('folder') + '<span>' + SN.escape(label) + '</span></button></div>';
+    if (isOpen && treeState.children[key]) {
+      html += '<div class="tree-children">' +
+        treeState.children[key]
+          .map((c) => renderTreeNode(rootId, c.path, c.name, depth + 1))
+          .join('') +
+        '</div>';
+    }
+    return html;
+  }
+
   function renderRoots() {
     const host = document.getElementById('roots');
     host.innerHTML = st().roots
-      .map(
-        (root) =>
-          '<button class="root-item' + (root.id === st().rootId ? ' active' : '') +
-          '" data-root="' + SN.escape(root.id) + '">' +
-          SN.icon('folder') + '<span>' + SN.escape(root.label) + '</span></button>'
-      )
+      .map((root) => renderTreeNode(root.id, '', root.label, 0))
       .join('');
-    host.querySelectorAll('[data-root]').forEach((button) => {
-      button.addEventListener('click', () => SN.state.navigate(button.dataset.root, ''));
+    host.querySelectorAll('[data-tree-toggle]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleTree(btn.dataset.treeRoot, btn.dataset.treePath);
+      });
+    });
+    host.querySelectorAll('[data-nav-root]').forEach((button) => {
+      button.addEventListener('click', () => SN.state.navigate(button.dataset.navRoot, button.dataset.navPath));
     });
 
     const favoritesSection = document.getElementById('favorites-section');

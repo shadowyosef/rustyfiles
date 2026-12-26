@@ -349,7 +349,9 @@ pub fn render(view: &mut ServicesView, p: &Palette, window: &mut Window, cx: &mu
             .into_any_element();
     }
     let mut body = v_flex().id("svc-device-sync").size_full().min_h_0().px_5().py_4().gap_3();
-    body = body.child(header(view, p, cx));
+    if view.device_sync_ui.selected.is_none() {
+        body = body.child(header(view, p, cx));
+    }
     if let Some(error) = view.error.clone() {
         body = body.child(div().text_xs().text_color(p.danger).truncate().child(error));
     }

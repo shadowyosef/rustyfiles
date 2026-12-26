@@ -114,10 +114,24 @@ pub struct DeviceSyncRuntime {
 
 static RUNTIME: OnceLock<DeviceSyncRuntime> = OnceLock::new();
 
+/// Shared Windows folder so RustyFiles and Shadow Notch Desktop share the same
+/// Device Sync identity and trusted devices automatically; each still runs
+/// standalone when the other is not installed.
+fn sync_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join("ShadowSync");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            return dir;
+        }
+    }
+    data_dir()
+}
+
 /// The process-wide runtime, made on first use: it reads `device-sync.toml`,
 /// `peers.toml` and the device picked last once.
 pub fn runtime() -> &'static DeviceSyncRuntime {
-    RUNTIME.get_or_init(|| DeviceSyncRuntime::open(&data_dir()))
+    RUNTIME.get_or_init(|| DeviceSyncRuntime::open(&sync_data_dir()))
 }
 
 impl DeviceSyncRuntime {
@@ -138,7 +152,7 @@ impl DeviceSyncRuntime {
                 server_roots: Vec::new(),
                 peers: load_peers(dir),
                 clients: HashMap::new(),
-                history: Vec::new(),
+                history: load_clipboard_history(dir),
                 incoming: Vec::new(),
                 pairing_ask: None,
                 error,
@@ -701,7 +715,9 @@ impl DeviceSyncRuntime {
     pub fn send_clipboard_to(&self, target: &str, text: &str) -> usize {
         if !text.is_empty() {
             let mut inner = self.inner();
-            merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false });
+            if merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false }) {
+                save_clipboard_history(&self.dir, &inner.history);
+            }
         }
         let Some(mut client) = self.inner().clients.remove(target) else {
             return self.lan.send_clipboard_to(target, text);
@@ -717,7 +733,9 @@ impl DeviceSyncRuntime {
     pub fn send_clipboard(&self, text: &str) -> usize {
         if !text.is_empty() {
             let mut inner = self.inner();
-            merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false });
+            if merge_history(&mut inner.history, ClipboardText { text: text.to_string(), sensitive: false }) {
+                save_clipboard_history(&self.dir, &inner.history);
+            }
         }
         let mut sent = {
             let inner = self.inner();
@@ -810,6 +828,28 @@ fn merge_history(history: &mut Vec<ClipboardText>, item: ClipboardText) -> bool 
     history.insert(0, item);
     history.truncate(HISTORY);
     true
+}
+
+const CLIPBOARD_HISTORY_FILE: &str = "device-sync-clipboard.json";
+
+fn load_clipboard_history(dir: &Path) -> Vec<ClipboardText> {
+    let path = dir.join(CLIPBOARD_HISTORY_FILE);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut items: Vec<ClipboardText> = serde_json::from_str(&raw).unwrap_or_default();
+    items.retain(|item| !item.sensitive);
+    items.truncate(HISTORY);
+    items
+}
+
+fn save_clipboard_history(dir: &Path, history: &[ClipboardText]) {
+    let kept: Vec<&ClipboardText> = history.iter().filter(|item| !item.sensitive).collect();
+    let Ok(json) = serde_json::to_string_pretty(&kept) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(CLIPBOARD_HISTORY_FILE), json);
 }
 
 /// The server's events, kept for the page (and the error line), and logged.

@@ -32,6 +32,7 @@ rf-sysmon = { path = "../rf-sysmon" }
 rf-azkar = { path = "../rf-azkar" }
 rf-sync = { path = "../rf-sync" }
 rf-device-sync = { path = "../rf-device-sync" }
+rf-docfetcher = { path = "../rf-docfetcher" }
 notify.workspace = true
 qrcode = "0.14"
 percent-encoding = "2"

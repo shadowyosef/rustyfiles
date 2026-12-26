@@ -145,13 +145,13 @@ fn handle_http(mut stream: TcpStream, runtime: &DeviceSyncRuntime, target: &str)
     match method {
         "OPTIONS" => {
             let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nDAV: 1, 2\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE\r\nContent-Length: 0\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nDAV: 1, 2\r\nAllow: OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE\r\nContent-Length: 0\r\n\r\n",
             );
         }
         "PROPFIND" => {
             let xml = build_propfind(runtime, target, &path, depth);
             let hdr = format!(
-                "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 207 Multi-Status\r\nConnection: close\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
                 xml.len()
             );
             let _ = stream.write_all(hdr.as_bytes());
@@ -214,8 +214,12 @@ fn build_propfind(runtime: &DeviceSyncRuntime, target: &str, path: &str, depth: 
 
 fn prop_resp(href: &str, is_dir: bool, size: u64) -> String {
     let rtype = if is_dir { "<D:resourcetype><D:collection/></D:resourcetype>" } else { "<D:resourcetype/>" };
+    let escaped = href
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     format!(
-        "<D:response><D:href>{href}</D:href><D:propstat><D:prop>{rtype}<D:getcontentlength>{size}</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        "<D:response><D:href>{escaped}</D:href><D:propstat><D:prop>{rtype}<D:getcontentlength>{size}</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     )
 }
 

@@ -881,3 +881,8 @@ table.csv th { background: var(--surface-2); position: sticky; top: 0; }
   .upload-panel { inset-inline: 10px; width: auto; inset-block-end: 10px; }
   .image-tools { inset-block-end: 10px; inset-inline-end: 10px; }
 }
+
+.tree-node { display: flex; align-items: center; gap: 2px; }
+.tree-node .root-item { flex: 1; min-width: 0; }
+.tree-toggle { background: transparent; border: 0; color: var(--muted, #8e9299); cursor: pointer; width: 20px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; font-size: 12px; }
+.tree-toggle:hover { background: rgba(255,255,255,0.06); color: var(--text, #fff); }

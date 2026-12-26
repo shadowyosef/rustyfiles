@@ -156,10 +156,29 @@ impl Prefs {
     }
 
     /// The roots the server exposes: the whole computer when none is chosen
-    /// (every drive), else the list (drives and folders).
+    /// (every drive plus common user folders), else the list (drives and folders).
     pub fn share_roots(&self) -> Vec<ShareRoot> {
         if self.roots.is_empty() {
-            share_core::files::drives().into_iter().map(ShareRoot::new).collect()
+            let mut roots: Vec<ShareRoot> = share_core::files::drives().into_iter().map(ShareRoot::new).collect();
+            let shortcuts = [
+                dirs::desktop_dir(),
+                dirs::download_dir(),
+                dirs::document_dir(),
+                dirs::picture_dir(),
+                dirs::audio_dir(),
+                dirs::video_dir(),
+                dirs::home_dir(),
+            ];
+            for path in shortcuts.into_iter().flatten() {
+                if path.is_dir()
+                    && !roots
+                        .iter()
+                        .any(|r| r.path.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy()))
+                {
+                    roots.push(ShareRoot::new(path));
+                }
+            }
+            roots
         } else {
             self.roots.iter().cloned().map(ShareRoot::new).collect()
         }

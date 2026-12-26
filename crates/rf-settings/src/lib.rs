@@ -3547,6 +3547,11 @@ pub fn local_data_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return Some(dir.join("index-cache"));
+        }
+    }
     dirs::data_local_dir().map(|d| d.join("rustyfiles"))
 }
 

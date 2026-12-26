@@ -649,6 +649,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     // Web Share with "start sharing when the computer starts": the server comes up with the app
     // (its port is bound on a thread of its own)
     crate::services::runtime::runtime().start_with_app();
+    crate::services::docfetcher_runtime::ensure_auto_indexed();
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
 }
 
@@ -1236,7 +1237,7 @@ pub fn main() {
     // Logs go to stderr and to rustyfiles.log in the settings folder; override the level with
     // RUST_LOG, or with log-filter.txt in the settings folder (`logfile::filter_override`: the shell host the guard starts gets no
     // RUST_LOG of ours). The hybrid renderer (gpui_platform_windows and gpui_renderer_d3d11 in the new fork, gpui_windows before) logs its GPU/CPU switches at info level.
-    let filter = std::env::var("RUST_LOG").ok().filter(|f| !f.trim().is_empty()).or_else(logfile::filter_override).unwrap_or_else(|| "warn,gpui_windows=info,gpui_platform_windows=info,gpui_renderer_d3d11=info,rustyfiles::start=info".to_string());
+    let filter = std::env::var("RUST_LOG").ok().filter(|f| !f.trim().is_empty()).or_else(logfile::filter_override).unwrap_or_else(|| "warn,gpui_windows=info,gpui_platform_windows=info,gpui_renderer_d3d11=info,rustyfiles::start=info,rustyfiles::docfetcher=info".to_string());
     env_logger::Builder::new()
         .parse_filters(&filter)
         .target(env_logger::Target::Pipe(Box::new(logfile::Tee::new())))
