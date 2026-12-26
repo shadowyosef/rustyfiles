@@ -11,11 +11,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::input::InputState;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_sync::{Conflict, Job, Mode, Schedule};
 
 use crate::prompt::{self, Body, Button, Kind as PromptKind};
@@ -371,7 +371,7 @@ fn folder_row(
         .px_2()
         .rounded(theme::RADIUS_SM)
         .bg(p.hover)
-        .child(Icon::new(L::Folder).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+        .child(Icon::new(L::Folder).size(px(14.)).text_color(p.text_secondary))
         .child(div().flex_1().min_w_0().text_sm().truncate().child(if path.as_os_str().is_empty() {
             t!("No folder chosen").to_string()
         } else {

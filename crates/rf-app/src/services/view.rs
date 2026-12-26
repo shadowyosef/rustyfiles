@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::v_flex;
-use gpui_kit::*;
+use rf_ui::input::InputState;
+use rf_ui::v_flex;
+use gpui::*;
 use share_core::discovery::DiscoveredServer;
 
 use crate::prompt::{self, Button, Kind};

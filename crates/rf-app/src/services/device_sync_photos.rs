@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::t;
 use crate::theme::{self, Palette};
@@ -261,7 +261,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                         cx.notify();
                     }
                 }))
-                .child(Icon::new(L::Image).size(px(13.)).flex_shrink_0())
+                .child(Icon::new(L::Image).size(px(13.)))
                 .child(div().flex_1().min_w_0().text_xs().truncate().child(a.name.clone()))
                 .child(div().text_xs().opacity(0.7).child(format!("{}", a.count))),
         );

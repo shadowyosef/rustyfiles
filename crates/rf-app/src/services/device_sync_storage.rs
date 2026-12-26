@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::t;
 use crate::theme::{self, Palette};
@@ -107,7 +107,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     let local_head = h_flex()
         .gap_1()
         .items_center()
-        .child(Icon::new(L::Monitor).size(px(14.)).flex_shrink_0().text_color(p.accent))
+        .child(Icon::new(L::Monitor).size(px(14.)).text_color(p.accent))
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t!("This PC")))
         .child(div().flex_1())
         .child(
@@ -215,7 +215,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
     let remote_head = h_flex()
         .gap_1()
         .items_center()
-        .child(Icon::new(L::HardDrive).size(px(14.)).flex_shrink_0().text_color(p.accent))
+        .child(Icon::new(L::HardDrive).size(px(14.)).text_color(p.accent))
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(device_name))
         .child(div().flex_1())
         .child(widgets::icon_button("st-remote-up", L::ArrowUp, "Up one level", p).on_click(cx.listener(|v, _, _, cx| v.storage_remote_up(cx))))
@@ -471,7 +471,7 @@ fn details_row(id: impl Into<ElementId>, icon: L, name: String, modified: String
                 .min_w_0()
                 .gap_1p5()
                 .items_center()
-                .child(Icon::new(icon).size(px(13.)).flex_shrink_0().text_color(p.text_secondary))
+                .child(Icon::new(icon).size(px(13.)).text_color(p.text_secondary))
                 .child(div().flex_1().min_w_0().truncate().child(name)),
         )
         .child(div().w(px(110.)).flex_shrink_0().truncate().text_color(p.text_tertiary).child(modified))
@@ -491,7 +491,7 @@ fn list_row(id: impl Into<ElementId>, icon: L, name: String, note: Option<String
         .cursor_pointer()
         .when(selected, |row| row.bg(p.selection))
         .hover(|row| row.bg(p.hover))
-        .child(Icon::new(icon).size(px(13.)).flex_shrink_0().text_color(p.text_secondary))
+        .child(Icon::new(icon).size(px(13.)).text_color(p.text_secondary))
         .child(div().flex_1().min_w_0().truncate().child(name))
         .when_some(note, |row, note| row.child(div().flex_shrink_0().text_color(p.text_tertiary).child(note)))
 }

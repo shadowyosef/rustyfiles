@@ -11,11 +11,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::input::InputState;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::prompt::{self, Body, Button, Kind};
 use crate::services::device_sync_runtime::{self, DeviceSyncRuntime, PairedDevice};
@@ -338,7 +338,7 @@ fn save_last_folder_in(dir: &Path, folder: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    // Not `use super::*`: that would bring gpui_kit's `test` macro in and the built-in `#[test]` would resolve to it.
+    // Not `use super::*`: that would bring gpui's `test` macro in and the built-in `#[test]` would resolve to it.
     use super::{SendOutcome, resolve_folder, last_folder_in, save_last_folder_in, LAST_FOLDER_FILE};
 
     /// Every text the prompt can show, so the Arabic table is checked with them.

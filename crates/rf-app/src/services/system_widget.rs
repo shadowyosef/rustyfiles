@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use gpui::*;
 use rf_sysmon::Snapshot;
 
 use crate::services::system_runtime;

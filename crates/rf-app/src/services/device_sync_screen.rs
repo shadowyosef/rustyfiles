@@ -1,9 +1,9 @@
 //! TwinDesk-style Screen Mirroring panel for Device Sync.
 //! Provides a quick launcher for `scrcpy` (when installed) and status display.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, v_flex};
+use gpui::*;
 
 use crate::theme::{self, Palette};
 

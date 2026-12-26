@@ -2,10 +2,10 @@
 //! folder at a time, and a file downloaded into Downloads. The sign-in (if the
 //! device asks for one) is asked once and kept for this app run.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use share_core::discovery::DiscoveredServer;
 
 use crate::t;

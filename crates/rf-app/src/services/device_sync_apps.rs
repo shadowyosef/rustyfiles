@@ -3,9 +3,9 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use gpui::*;
 
 use crate::t;
 use crate::theme::{self, Palette};
@@ -87,7 +87,7 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                     .items_center()
                     .rounded(theme::RADIUS_SM)
                     .hover(|s| s.bg(p.hover))
-                    .child(Icon::new(L::Grid2x2).size(px(13.)).flex_shrink_0().text_color(p.accent))
+                    .child(Icon::new(L::Grid2x2).size(px(13.)).text_color(p.accent))
                     .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(app.label.clone()))
                     .child(div().text_xs().text_color(p.text_tertiary).truncate().child(app.package.clone())),
             );

@@ -3,10 +3,10 @@
 //! function's panel under them. The page itself does not scroll: the bar and
 //! the functions stay, the panel takes the rest of the height.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_device_sync::DeviceInfo;
 
 use crate::t;
@@ -156,7 +156,7 @@ pub fn render(view: &mut ServicesView, target: &str, p: &Palette, cx: &mut Conte
                 .border_1()
                 .border_color(p.accent)
                 .bg(p.accent.opacity(0.08))
-                .child(Icon::new(L::ShieldAlert).size(px(16.)).flex_shrink_0().text_color(p.accent))
+                .child(Icon::new(L::ShieldAlert).size(px(16.)).text_color(p.accent))
                 .child(
                     v_flex()
                         .flex_1()
@@ -254,7 +254,7 @@ fn info_strip(info: &DeviceInfo, p: &Palette) -> AnyElement {
                 .border_1()
                 .border_color(p.border)
                 .bg(p.content_bg)
-                .child(Icon::new(icon).size(px(11.)).flex_shrink_0().text_color(p.accent))
+                .child(Icon::new(icon).size(px(11.)).text_color(p.accent))
                 .child(div().text_xs().text_color(p.text_secondary).truncate().child(value)),
         );
     }
@@ -345,7 +345,7 @@ pub(super) fn function_chip(id: &'static str, icon: L, title: String, active: bo
         .text_color(fg)
         .when(ready, |chip| chip.cursor_pointer().hover(move |style| style.bg(if active { p.accent } else { p.hover })))
         .when(!ready, |chip| chip.opacity(0.55))
-        .child(Icon::new(icon).size(px(14.)).flex_shrink_0().text_color(icon_color))
+        .child(Icon::new(icon).size(px(14.)).text_color(icon_color))
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(title))
         .when(soon, |chip| chip.child(div().text_xs().text_color(p.text_tertiary).child(t!("Soon"))))
 }

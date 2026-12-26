@@ -4,10 +4,10 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::v_flex;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::v_flex;
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::prompt::{self, Button, Kind};
 use crate::t;
@@ -69,7 +69,7 @@ pub fn trusted(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
             peer.fingerprint,
             if is_connected { t!("Connected") } else { t!("Not connected") }
         );
-        let mut end_row = gpui_kit::component::h_flex().gap_1().items_center();
+        let mut end_row = rf_ui::h_flex().gap_1().items_center();
         if !is_connected {
             let connect_device = peer.device.clone();
             end_row = end_row.child(

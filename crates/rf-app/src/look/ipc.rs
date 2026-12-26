@@ -43,9 +43,18 @@ pub enum Msg {
     TrayAgain,
     /// The rustyfiles that started DirectLook has ended (see `app::watch_parent`).
     ParentGone,
+    /// The shown file was deleted with Delete in DirectLook (`ToApp::Delete`): show this one, the next file of the list, with the
+    /// keyboard (the list's window may have taken it for its question); `None`, no file is left, closes the preview.
+    AfterDelete(Option<PathBuf>),
 }
 
 impl Msg {
+    /// Messages that may open or raise a preview window in the DirectLook process and need Windows
+    /// foreground permission when "Focus the window when it opens" is on (issue 4445).
+    pub fn grants_foreground(&self) -> bool {
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..))
+    }
+
     pub fn encode(&self) -> String {
         let opts = |o: &ShowOpts| [(o.topmost, "top"), (o.pin, "pin")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<Vec<_>>().join(",");
         match self {
@@ -60,6 +69,7 @@ impl Msg {
             Msg::Wake => String::new(),
             Msg::TrayAgain => format!("{PREFIX}tray"),
             Msg::ParentGone => format!("{PREFIX}parent-gone"),
+            Msg::AfterDelete(p) => format!("{PREFIX}after-delete|{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
         }
     }
 
@@ -93,13 +103,14 @@ impl Msg {
             "quit" => Msg::Quit,
             "tray" => Msg::TrayAgain,
             "parent-gone" => Msg::ParentGone,
+            "after-delete" => Msg::AfterDelete((!arg.is_empty()).then(|| PathBuf::from(arg))),
             _ => return None,
         })
     }
 }
 
 /// DirectLook'tan rustyfiles'a giden ileti.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToApp {
     /// Önizleme penceresi kapandı (rustyfiles "açık" bilgisini bırakır).
     LookClosed,
@@ -107,6 +118,9 @@ pub enum ToApp {
     OpenSettings,
     /// An arrow key in DirectLook: the list's selection moves to the next (true) or the previous item, and DirectLook shows that.
     Step(bool),
+    /// Delete in DirectLook (Shift+Delete: `true`, for good): the shown file is deleted from the list it was opened from, the way
+    /// Delete deletes it there (the same question, the Recycle Bin), and DirectLook goes on to the next file (`Msg::AfterDelete`).
+    Delete(PathBuf, bool),
 }
 
 impl ToApp {
@@ -116,11 +130,23 @@ impl ToApp {
             ToApp::OpenSettings => format!("{TO_APP_PREFIX}settings"),
             ToApp::Step(true) => format!("{TO_APP_PREFIX}next"),
             ToApp::Step(false) => format!("{TO_APP_PREFIX}prev"),
+            ToApp::Delete(p, false) => format!("{TO_APP_PREFIX}delete|{}", p.display()),
+            ToApp::Delete(p, true) => format!("{TO_APP_PREFIX}delete-permanently|{}", p.display()),
         }
     }
 
     pub fn decode(s: &str) -> Option<ToApp> {
-        match s.strip_prefix(TO_APP_PREFIX)? {
+        let rest = s.strip_prefix(TO_APP_PREFIX)?;
+        if let Some((verb, path)) = rest.split_once('|') {
+            // (a message without a path deletes nothing)
+            return match verb {
+                _ if path.is_empty() => None,
+                "delete" => Some(ToApp::Delete(PathBuf::from(path), false)),
+                "delete-permanently" => Some(ToApp::Delete(PathBuf::from(path), true)),
+                _ => None,
+            };
+        }
+        match rest {
             "closed" => Some(ToApp::LookClosed),
             "settings" => Some(ToApp::OpenSettings),
             "next" => Some(ToApp::Step(true)),
@@ -153,6 +179,11 @@ pub fn start_with_windows_command() -> Option<(PathBuf, Vec<&'static str>)> {
 /// İletiyi DirectLook'a gönderir; çalışmıyorsa (ve `start` ise) onu bu iletiyle başlatır.
 /// Hiç beklemez: arka planda yapılır.
 pub fn send(msg: Msg, start: bool) {
+    if msg.grants_foreground() {
+        // Grant foreground permission synchronously while rustyfiles still holds the foreground
+        // lock so DirectLook can activate its window after a previous auto-close (issue 4445).
+        rf_win::look::win::allow_any_foreground();
+    }
     std::thread::spawn(move || {
         let text = msg.encode();
         if rf_win::single_instance::send_to(&app_name(), &text) {
@@ -174,8 +205,17 @@ pub fn send(msg: Msg, start: bool) {
         }
         // (DirectLook leaves with this process when nothing else needs it, a crash included: see `app::watch_parent`)
         cmd.args([PARENT_ARG, &std::process::id().to_string()]);
-        if let Err(e) = cmd.spawn() {
-            log::warn!("directlook başlatılamadı: {e}");
+        match cmd.spawn() {
+            // On Linux a child that ends stays a zombie until its parent waits for it, so a DirectLook that left (Quit from
+            // Settings, a crash) stayed in the process list for as long as rustyfiles ran. This thread exists only for the start,
+            // so it is the one that waits. (Windows keeps no such entry: dropping the handle is enough there.)
+            #[cfg(unix)]
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            #[cfg(not(unix))]
+            Ok(_) => {}
+            Err(e) => log::warn!("directlook başlatılamadı: {e}"),
         }
     });
 }
@@ -201,6 +241,8 @@ mod tests {
             Msg::Wake,
             Msg::TrayAgain,
             Msg::ParentGone,
+            Msg::AfterDelete(Some(p.clone())),
+            Msg::AfterDelete(None),
         ] {
             assert_eq!(Msg::decode(&m.encode()), Some(m.clone()), "{m:?}");
         }
@@ -212,9 +254,22 @@ mod tests {
 
     #[test]
     fn messages_to_rustyfiles() {
-        for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(true), ToApp::Step(false)] {
-            assert_eq!(ToApp::decode(&m.encode()), Some(m));
+        let p = PathBuf::from(r"C:\a b\ş|x.jpg");
+        for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(true), ToApp::Step(false), ToApp::Delete(p.clone(), false), ToApp::Delete(p, true)] {
+            assert_eq!(ToApp::decode(&m.encode()), Some(m.clone()));
         }
         assert_eq!(ToApp::decode(r"C:\Windows"), None);
+        assert_eq!(ToApp::decode("\u{1}directlook:delete|"), None, "no path, nothing to delete");
+    }
+
+    #[test]
+    fn only_open_messages_grant_foreground() {
+        let p = PathBuf::from(r"C:\a.jpg");
+        assert!(Msg::Show(p.clone(), ShowOpts::default()).grants_foreground());
+        assert!(Msg::Toggle(p.clone()).grants_foreground());
+        assert!(Msg::Compare(p.clone(), p.clone()).grants_foreground());
+        for m in [Msg::Follow(p), Msg::Close, Msg::Reload, Msg::Quit, Msg::Wake, Msg::TrayAgain, Msg::ParentGone] {
+            assert!(!m.grants_foreground(), "{m:?} must not grant foreground");
+        }
     }
 }

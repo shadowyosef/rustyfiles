@@ -9,7 +9,7 @@
 //! shown. Nothing is drawn while it is hidden. The Windows window itself is in `azkar_island_win`;
 //! what stays here is the queue and the place, which a test can read on any machine.
 
-use gpui_kit::App;
+use gpui::App;
 use rf_azkar::Place;
 
 /// The island's logical size at scale 1, before the settings' own scale.
@@ -114,7 +114,7 @@ pub fn started(cx: &App) -> bool {
 ///
 /// The island is previewed even when it is switched off: a test has to show at once, and the toast
 /// may not be available at all (a source build has no Start menu shortcut for it).
-pub fn preview(window: &mut gpui_kit::Window, cx: &mut App) {
+pub fn preview(window: &mut gpui::Window, cx: &mut App) {
     #[cfg(windows)]
     win::preview(window, cx);
     #[cfg(not(windows))]

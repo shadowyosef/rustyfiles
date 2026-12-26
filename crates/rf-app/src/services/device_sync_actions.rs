@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::*;
+use gpui::*;
 
 use crate::prompt::{self, Button, Kind};
 use crate::t;

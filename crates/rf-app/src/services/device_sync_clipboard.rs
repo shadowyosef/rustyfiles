@@ -2,10 +2,10 @@
 //! device side by side), with per-item Paste/Send, Pin, Edit, Delete, Clear
 //! confirmation dialog (Local / Remote / Both), and configurable history limit.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_device_sync::ClipboardText;
 
 use crate::prompt::{self, Button, Kind};
@@ -60,7 +60,6 @@ pub fn render(view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVie
                     .child(
                         Icon::new(if item.sensitive { L::ShieldCheck } else { L::Copy })
                             .size(px(13.))
-                            .flex_shrink_0()
                             .text_color(p.text_secondary),
                     )
                     .child(div().flex_1().min_w_0().text_xs().truncate().child(shown_text(item)))

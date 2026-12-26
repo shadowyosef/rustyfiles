@@ -1,9 +1,9 @@
 //! The Services page's header: what this is, the server's state, its address
 //! (with copy and open), Start / Stop, Settings and Refresh.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use gpui::*;
 
 use crate::t;
 use crate::theme::Palette;

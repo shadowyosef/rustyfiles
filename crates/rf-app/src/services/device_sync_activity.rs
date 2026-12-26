@@ -3,10 +3,10 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::theme::{self, Palette};
 
@@ -94,7 +94,7 @@ pub fn render(_view: &mut ServicesView, p: &Palette, cx: &mut Context<ServicesVi
                     .items_center()
                     .rounded(theme::RADIUS_SM)
                     .hover(|s| s.bg(p.hover))
-                    .child(Icon::new(icon_for(&a.kind)).size(px(13.)).flex_shrink_0().text_color(p.accent))
+                    .child(Icon::new(icon_for(&a.kind)).size(px(13.)).text_color(p.accent))
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(a.title.clone()))
                     .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).truncate().child(a.detail.clone())),
             );

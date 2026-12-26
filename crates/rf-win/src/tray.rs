@@ -18,8 +18,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos,
-    GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR, MF_STRING, MSG,
-    PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
+    GetMessageW, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
     TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -127,6 +128,21 @@ pub fn hide() {
     post(Cmd::Hide);
 }
 
+/// Set by [`leave`]: no icon is added any more.
+static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The process is about to end: the icon is taken away here and now, not by the tray's thread, which may not get to it any more.
+/// Windows' own notification area keeps the icon of a program that ended until the pointer passes over it, so after a restart or an
+/// update two icons stood there, the old one and the new process's (issue 5951).
+pub fn leave() {
+    LEAVING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Some(t) = TRAY.get().filter(|t| t.hwnd != 0) else { return };
+    let nid = base(HWND(t.hwnd as *mut _));
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
 /// The icon the user chose for rustyfiles (`None`: the program's own): on the icon now if it is shown, and whenever it is added
 /// later. Before the tray has been used nothing is started for it, and the same icon again changes nothing (it comes with every
 /// change of the settings).
@@ -179,7 +195,7 @@ fn base(hwnd: HWND) -> NOTIFYICONDATAW {
 
 /// Adds the icon if it is not there yet. Returns whether it was added now.
 fn ensure_icon(hwnd: HWND, tooltip: &str) -> bool {
-    if STATE.with(|s| s.borrow().1) {
+    if STATE.with(|s| s.borrow().1) || LEAVING.load(std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
     let mut nid = base(hwnd);
@@ -325,7 +341,11 @@ fn menu(hwnd: HWND) {
         // dark or light as the app is, like its other Windows menus (the tray icon's menu was always light: Discord, 2026-11-23,
         // "when i right click its light, not dark - despite me having darkmode in win11 and same in rustyfiles")
         crate::menu_theme::apply();
+        // The Dock strip is topmost and this hidden owner is not. A menu opened from a plain owner can land under
+        // that strip with its last item covered. Raise the owner while the menu stands and put it back after.
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, Some(0), hwnd, None);
+        let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = DestroyMenu(m);
         match id.0 {
             1 => fire(TrayEvent::Open),
@@ -379,6 +399,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 #[cfg(test)]
 mod tests {
+    /// Live (issue 5951): the notification area knows the icon while it is shown and not after [`super::leave`], and a later "show"
+    /// does not bring it back. Puts an icon into this PC's notification area for a moment.
+    #[test]
+    #[ignore = "shows an icon in the notification area"]
+    fn live_leaving_takes_the_icon_away() {
+        use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+        let there = || {
+            let id = NOTIFYICONIDENTIFIER {
+                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: windows::Win32::Foundation::HWND(super::tray().hwnd as *mut _),
+                uID: super::ICON_ID,
+                ..Default::default()
+            };
+            unsafe { Shell_NotifyIconGetRect(&id) }.is_ok()
+        };
+        let text = |s: &str| s.to_string();
+        let labels = || super::Labels { tooltip: text("test"), open: text("a"), new_window: text("b"), settings: text(""), quit: text("c") };
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(1500));
+        super::show(labels());
+        wait();
+        assert!(there(), "shown");
+        super::leave();
+        wait();
+        assert!(!there(), "gone with the window still there");
+        super::show(labels());
+        wait();
+        assert!(!there(), "and it stays away");
+    }
+
     /// A click on the icon is two messages from Windows' tray and a double click five: one "open" each.
     #[test]
     fn the_messages_of_one_click_are_one_open() {

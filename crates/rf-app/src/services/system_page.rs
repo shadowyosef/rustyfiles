@@ -1,10 +1,10 @@
 //! The System service page: CPU, memory, disks, network, quota (in the user's
 //! order and choice) with a settings dialog. Live while the tab is open.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_sysmon::{Snapshot, quota};
 
 use crate::t;

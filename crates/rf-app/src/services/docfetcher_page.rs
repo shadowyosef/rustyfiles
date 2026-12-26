@@ -1,5 +1,5 @@
-use gpui_kit::component::input::InputState;
-use gpui_kit::gpui::{
+use rf_ui::input::InputState;
+use gpui::{
     div, prelude::*, px, AnyElement, Context, InteractiveElement, MouseButton, ParentElement,
     Styled, Window,
 };
@@ -137,7 +137,7 @@ pub(super) fn render(
                 .border_1()
                 .border_color(p.border)
                 .rounded_sm()
-                .child(crate::text_menu::input(&search_ent).appearance(false).cleanable(true)),
+                .child(crate::text_menu::input(&search_ent).appearance(false).clear_button(t!("Temizle"))),
         )
         .child({
             let q_btn = last_query.clone();
@@ -295,7 +295,7 @@ pub(super) fn render(
                 .border_1()
                 .border_color(p.border)
                 .rounded_sm()
-                .child(crate::text_menu::input(&size_ent).appearance(false).cleanable(true)),
+                .child(crate::text_menu::input(&size_ent).appearance(false).clear_button(t!("Temizle"))),
         )
         .child(
             div()
@@ -306,7 +306,7 @@ pub(super) fn render(
                 .border_1()
                 .border_color(p.border)
                 .rounded_sm()
-                .child(crate::text_menu::input(&path_ent).appearance(false).cleanable(true)),
+                .child(crate::text_menu::input(&path_ent).appearance(false).clear_button(t!("Temizle"))),
         )
         .child(
             div()
@@ -420,7 +420,7 @@ pub(super) fn render(
                     .text_xs()
                     .text_color(p.text)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |_, ev: &gpui_kit::gpui::ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |_, ev: &gpui::ClickEvent, _, cx| {
                         docfetcher_runtime::set_context_path(Some(path_for_select.clone()));
                         if ev.click_count() >= 2 {
                             docfetcher_runtime::open_file(&path_for_open);
@@ -545,7 +545,7 @@ pub(super) fn render(
                         .when(has_sel, |el| el.cursor_pointer())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             if let Some(ref p) = p_copy {
-                                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     p.to_string_lossy().to_string(),
                                 ));
                                 cx.notify();
@@ -565,7 +565,7 @@ pub(super) fn render(
                         .when(has_sel, |el| el.cursor_pointer())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             if let Some(ref p) = p_cut {
-                                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     p.to_string_lossy().to_string(),
                                 ));
                                 cx.notify();
@@ -706,7 +706,7 @@ pub(super) fn render(
                             .rounded_sm()
                             .cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     prev_copy_text.clone(),
                                 ));
                                 cx.notify();
@@ -794,7 +794,7 @@ pub(super) fn render(
                             .rounded_sm()
                             .cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     q_copy.clone(),
                                 ));
                                 docfetcher_runtime::set_input_menu_open(false);
@@ -866,7 +866,7 @@ pub(super) fn render(
                 let active = type_filter.as_deref() == Some(*ext);
                 list = list.child(
                     div()
-                        .id(gpui_kit::gpui::SharedString::from(format!("df-type-{ext}")))
+                        .id(gpui::SharedString::from(format!("df-type-{ext}")))
                         .px_2()
                         .py_1()
                         .bg(if active { p.accent } else { p.content_bg })

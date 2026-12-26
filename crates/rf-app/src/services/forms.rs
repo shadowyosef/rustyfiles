@@ -7,10 +7,10 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::input::InputState;
+use rf_ui::{Icon, h_flex, v_flex};
+use gpui::*;
 
 use crate::prompt::{self, Body};
 use crate::t;
@@ -276,7 +276,7 @@ fn check_row(id: &'static str, on: bool, label: String, p: &Palette) -> Stateful
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+            .child(Icon::new(rf_ui::IconName::Check).size(px(12.)).text_color(p.accent_text))
     } else {
         mark
     };

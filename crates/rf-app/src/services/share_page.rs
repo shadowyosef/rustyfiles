@@ -1,10 +1,10 @@
 //! The body of the Services page: the address and its QR code, the shared
 //! folders, and the devices running Web Share on this network.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::t;
 use crate::theme::{self, Palette};
@@ -63,7 +63,7 @@ fn address_card(view: &ServicesView, p: &Palette, cx: &mut Context<ServicesView>
             .gap_4()
             .items_start()
             .children(view.qr.clone().map(|qr| {
-                div().p_2().rounded(theme::RADIUS_SM).bg(gpui_kit::rgb(0xff_ff_ff)).flex_shrink_0().child(img(qr).size(px(148.)))
+                div().p_2().rounded(theme::RADIUS_SM).bg(gpui::rgb(0xff_ff_ff)).flex_shrink_0().child(img(qr).size(px(148.)))
             }))
             .child(
                 v_flex()

@@ -2,8 +2,8 @@
 //! about itself (model, OS, storage, battery, network, uptime, permissions),
 //! as sections of labelled rows in the app's palette.
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::{h_flex, v_flex};
+use gpui::*;
 use rf_device_sync::DeviceInfo;
 
 use crate::t;

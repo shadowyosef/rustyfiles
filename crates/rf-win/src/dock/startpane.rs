@@ -33,6 +33,8 @@ pub enum Kind {
     Web,
     /// A page of Windows' Settings or a Control Panel tool.
     Setting,
+    /// The answer to a typed calculation: opening it copies it.
+    Answer,
     /// The row that starts the main app in the background (the file index lives there).
     StartMain,
 }
@@ -69,6 +71,8 @@ pub struct Facts {
     pub pinned_start: bool,
     /// An app: it is among the dock's pinned apps (or the left island's launchers).
     pub pinned_dock: bool,
+    /// An app: it cannot be pinned to the dock (no launchable shortcut, executable, or package identity), so `PinDock` is hidden.
+    pub no_dock_pin: bool,
     /// A file, a folder or a program file: an installed app is that very program (or, for a program file, bears its
     /// name), so it can be pinned in Start as that app. An app result needs no such permission: it always can pin.
     pub pin_start: bool,
@@ -83,7 +87,11 @@ pub fn actions(kind: Kind, f: Facts) -> Vec<Act> {
                 v.push(Act::Location);
             }
             v.push(if f.pinned_start { Act::UnpinStart } else { Act::PinStart });
-            v.push(if f.pinned_dock { Act::UnpinDock } else { Act::PinDock });
+            if f.pinned_dock {
+                v.push(Act::UnpinDock);
+            } else if !f.no_dock_pin {
+                v.push(Act::PinDock);
+            }
             v.push(Act::Uninstall);
             v
         }
@@ -112,7 +120,7 @@ pub fn actions(kind: Kind, f: Facts) -> Vec<Act> {
             v
         }
         Kind::Link => vec![Act::Open, Act::CopyLink],
-        Kind::Web | Kind::Setting | Kind::StartMain => vec![Act::Open],
+        Kind::Web | Kind::Setting | Kind::Answer | Kind::StartMain => vec![Act::Open],
     }
 }
 
@@ -186,8 +194,8 @@ mod tests {
 
     #[test]
     fn opening_is_always_first_and_every_kind_has_it() {
-        for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::StartMain] {
-            for f in [Facts::default(), Facts { has_program: true, pinned_start: true, pinned_dock: true, pin_start: true }] {
+        for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::Answer, Kind::StartMain] {
+            for f in [Facts::default(), Facts { has_program: true, pinned_start: true, pinned_dock: true, no_dock_pin: false, pin_start: true }] {
                 let a = actions(kind, f);
                 assert_eq!(a[0], Act::Open, "{kind:?}");
                 let unique: std::collections::HashSet<Act> = a.iter().copied().collect();
@@ -208,6 +216,10 @@ mod tests {
         let dock_only = actions(Kind::App, Facts { has_program: false, pinned_start: false, pinned_dock: true, ..Default::default() });
         assert_eq!(dock_only, [Act::Open, Act::Admin, Act::PinStart, Act::UnpinDock, Act::Uninstall]);
         assert!(starts_group(&dock_only, 2) && !starts_group(&dock_only, 3) && starts_group(&dock_only, 4));
+        let unpinnable = actions(Kind::App, Facts { has_program: false, pinned_start: false, pinned_dock: false, no_dock_pin: true, ..Default::default() });
+        assert!(!unpinnable.contains(&Act::PinDock));
+        let pinned_even_if_flag = actions(Kind::App, Facts { has_program: false, pinned_start: false, pinned_dock: true, no_dock_pin: true, ..Default::default() });
+        assert!(pinned_even_if_flag.contains(&Act::UnpinDock));
         // removal is last, and apart
         assert_eq!(*classic.last().unwrap(), Act::Uninstall);
         assert!(starts_group(&classic, classic.len() - 1));
@@ -225,7 +237,7 @@ mod tests {
         assert!(!is_program_ext("txt") && !is_program_ext("") && !is_program_ext("lnk") && !is_program_ext("msi"));
         assert_eq!(actions(Kind::Folder, Facts::default()), [Act::Open, Act::Location, Act::CopyPath]);
         assert_eq!(actions(Kind::Link, Facts::default()), [Act::Open, Act::CopyLink]);
-        for kind in [Kind::Web, Kind::Setting, Kind::StartMain] {
+        for kind in [Kind::Web, Kind::Setting, Kind::Answer, Kind::StartMain] {
             assert_eq!(actions(kind, Facts::default()), [Act::Open]);
         }
         let file = actions(Kind::File, Facts::default());

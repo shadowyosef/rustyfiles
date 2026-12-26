@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::*;
+use gpui::*;
 
 /// The QR code of `url`, black on white, or None if the text is too long for one.
 pub fn image(url: &str) -> Option<Arc<RenderImage>> {

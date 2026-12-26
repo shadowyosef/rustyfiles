@@ -3,10 +3,10 @@
 //! Delete, Properties, Filter, Sort, View, Preview pane) and can render either
 //! once for the active pane or separately above each pane.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::theme::{self, Palette};
 

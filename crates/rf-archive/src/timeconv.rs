@@ -1,13 +1,26 @@
 //! Time conversions. ZIP stores DOS local time (no zone), so we convert through the Windows
 //! time-zone APIs to match what Explorer shows.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn unix_ms(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_millis() as i64,
         Err(e) => -(e.duration().as_millis() as i64),
     }
+}
+
+/// Seconds since 1970 (negative before it) as an archive stores them, or `None` for a date the system cannot hold or that is
+/// further from 1970 than the year 9999: the number comes from the file, and plain `+` and `-` panic on such a one, which closes
+/// the app (issue 5394). (Linux holds any 64-bit number of seconds, but the calendar functions do not.)
+pub fn from_unix_secs(secs: i64) -> Option<SystemTime> {
+    const YEAR_9999_END: u64 = 253_402_300_799;
+    let away = secs.unsigned_abs();
+    if away > YEAR_9999_END {
+        return None;
+    }
+    let away = Duration::from_secs(away);
+    if secs < 0 { UNIX_EPOCH.checked_sub(away) } else { UNIX_EPOCH.checked_add(away) }
 }
 
 #[cfg(windows)]
@@ -40,15 +53,19 @@ unsafe extern "system" {
     fn SetFileTime(handle: isize, creation: *const FILETIME, access: *const FILETIME, write: *const FILETIME) -> i32;
 }
 
-/// Stamps the created time of an extracted file with its entry time. A plain archive entry
+/// Stamps the modified and the created time of an extracted file with its entry time, in one call: two took 0.2 s longer over
+/// 10,000 files. A plain archive entry
 /// carries no true created time so without this Windows stamps the new file with the
 /// extraction moment and a photo then sorts by the day it was extracted on anything that
 /// reads the created date. The entry time is the closest date the archive carries.
-pub fn set_created(file: &std::fs::File, t: SystemTime) {
-    let Some(ft) = systemtime_to_filetime(t) else { return };
-    // SAFETY: plain Win32 call on the open file handle. The null pointers leave the
-    // access and write times alone.
-    unsafe { SetFileTime(file.as_raw_handle() as isize, &ft, std::ptr::null(), std::ptr::null()); }
+pub fn set_times(file: &std::fs::File, t: SystemTime) {
+    // (a time before 1970 is left to std, which can write it: the modified time only, as before)
+    let Some(ft) = systemtime_to_filetime(t) else {
+        let _ = file.set_modified(t);
+        return;
+    };
+    // SAFETY: plain Win32 call on the open file handle. The null pointer leaves the access time alone.
+    unsafe { SetFileTime(file.as_raw_handle() as isize, &ft, std::ptr::null(), &ft); }
 }
 
 pub fn filetime_to_systemtime(ft: FILETIME) -> Option<SystemTime> {
@@ -108,7 +125,9 @@ mod portable {
 
     /// Off Windows there is no portable way to stamp a birth time so extraction there
     /// restores the modified time only.
-    pub fn set_created(_file: &std::fs::File, _t: SystemTime) {}
+    pub fn set_times(file: &std::fs::File, t: SystemTime) {
+        let _ = file.set_modified(t);
+    }
 
     /// `SystemTime` -> local (year, month, day, hour, minute, second).
     pub fn systemtime_to_local_fields(t: SystemTime) -> Option<(u16, u8, u8, u8, u8, u8)> {

@@ -132,11 +132,13 @@ pub struct Listing {
     pub took: Timings,
 }
 
-/// The switchable windows now. Blocks for a few milliseconds (and up to [`source::DESKTOP_LIMIT`] when the shell thread is busy
-/// and a shell-cloaked window exists): call it from the thread that opens the switcher, never in a loop.
+/// The switchable windows now. Blocks for a few milliseconds (and up to [`source::DESKTOP_LIMIT`] when a shell-cloaked
+/// window exists and Windows does not answer about its desktop): call it from the thread that opens the switcher, never in a loop.
 pub fn list(route: ComRoute, opts: Options) -> Listing {
     let t0 = Instant::now();
-    // (by last use, not by z-order alone: issue 2152)
+    // (by last use, not by z-order alone: issue 2152; the window in front is the most recently used one even when its
+    // activation predates the host or its foreground event was missed, so it enters the record before the sort)
+    mru::used(crate::dock::foreground_root());
     let facts = mru::order(source::gather());
     let t_facts = t0.elapsed();
 
@@ -153,7 +155,12 @@ pub fn list(route: ComRoute, opts: Options) -> Listing {
         .map(|c| {
             let f = &facts[c.index];
             let pid = source::app_process(f.hwnd, &f.class, f.pid);
-            let (exe, app_id) = exes.entry(pid).or_insert_with(|| (source::exe_of(pid), crate::dock::identity::process_aumid(pid))).clone();
+            let (exe, mut app_id) = exes.entry(pid).or_insert_with(|| (source::exe_of(pid), crate::dock::identity::process_aumid(pid))).clone();
+            // A full-screen Store app parked in an immersive band may expose no CoreWindow child, so `app_process`
+            // falls back to ApplicationFrameHost.exe; read the frame's own AppUserModelID for its icon and group.
+            if app_id.is_none() && f.class.eq_ignore_ascii_case("ApplicationFrameWindow") {
+                app_id = crate::tasklist::window_app_id(f.hwnd);
+            }
             SwitchItem {
                 hwnd: f.hwnd,
                 title: f.title.clone(),

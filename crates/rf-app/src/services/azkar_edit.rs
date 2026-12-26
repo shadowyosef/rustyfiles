@@ -14,10 +14,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::input::InputState;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_azkar::{Kind, Reminder};
 
 use crate::prompt::{self, Body, Button, Kind as PromptKind};
@@ -483,7 +483,7 @@ fn mark(on: bool, p: &Palette) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+            .child(Icon::new(rf_ui::IconName::Check).size(px(12.)).text_color(p.accent_text))
     } else {
         d
     }

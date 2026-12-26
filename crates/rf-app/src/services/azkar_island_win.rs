@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use gpui::*;
 use rf_azkar::Settings;
 use rf_win::dock::layout::Rect;
 
@@ -321,7 +321,7 @@ impl Render for AzkarIsland {
                     .border_1()
                     .border_color(p.border)
                     .shadow_lg()
-                    .child(Icon::new(L::Bell).size(px(20.)).flex_shrink_0().text_color(p.accent))
+                    .child(Icon::new(L::Bell).size(px(20.)).text_color(p.accent))
                     .child(
                         v_flex()
                             .flex_1()

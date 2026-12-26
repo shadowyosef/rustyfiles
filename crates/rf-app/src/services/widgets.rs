@@ -1,10 +1,10 @@
 //! Small pieces the Services page draws with, in the app's own palette: a
 //! button, an icon button, a section title, a status dot and a list row.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 
 use crate::t;
 use crate::theme::{self, Palette};
@@ -105,7 +105,7 @@ pub fn check_mark(on: bool, p: &Palette) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text))
+            .child(Icon::new(rf_ui::IconName::Check).size(px(12.)).text_color(p.accent_text))
     } else {
         d
     }

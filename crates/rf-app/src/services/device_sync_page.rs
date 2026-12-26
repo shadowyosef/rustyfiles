@@ -9,10 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_device_sync::{ClipboardText, PeerInfo, TrustedPeer};
 
 use crate::t;
@@ -662,7 +662,7 @@ fn shared_folders(view: &mut ServicesView, p: &Palette, cx: &mut Context<Service
                 .py_1()
                 .rounded(theme::RADIUS_SM)
                 .bg(p.hover)
-                .child(Icon::new(L::Folder).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+                .child(Icon::new(L::Folder).size(px(14.)).text_color(p.text_secondary))
                 .child(
                     v_flex()
                         .flex_1()

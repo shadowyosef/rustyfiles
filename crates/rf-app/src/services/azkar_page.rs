@@ -6,11 +6,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::input::InputState;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_azkar::{Dhikr, Kind, Store};
 
 use crate::prompt::{self, Button, Kind as PromptKind};
@@ -69,8 +69,8 @@ fn search_row(search: &Entity<InputState>, p: &Palette) -> AnyElement {
         .bg(p.hover)
         .border_1()
         .border_color(p.border)
-        .child(Icon::new(L::Search).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
-        .child(crate::text_menu::input(search).appearance(false).cleanable(true))
+        .child(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary))
+        .child(crate::text_menu::input(search).appearance(false).clear_button(t!("Temizle")))
         .into_any_element()
 }
 

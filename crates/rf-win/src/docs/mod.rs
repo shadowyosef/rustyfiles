@@ -5,6 +5,7 @@
 //! page layout. Pure parsing, off the UI thread.
 
 pub mod binary;
+mod kindle;
 
 use std::io::Read;
 use std::path::Path;
@@ -23,6 +24,9 @@ pub enum Kind {
     Docx,
     Xlsx,
     Pptx,
+    /// EPUB book chapters as Markdown text.
+    Epub,
+    Kindle,
     /// OpenDocument text, spreadsheet or presentation (their text).
     Odf,
     /// A UYAP document, the Turkish courts' own format (`udf`).
@@ -45,6 +49,8 @@ pub fn kind_of(ext: &str, head: &[u8]) -> Option<Kind> {
         "docx" | "docm" | "dotx" if zip => Some(Kind::Docx),
         "xlsx" | "xlsm" | "xltx" if zip => Some(Kind::Xlsx),
         "pptx" | "pptm" | "ppsx" | "potx" if zip => Some(Kind::Pptx),
+        "epub" if zip => Some(Kind::Epub),
+        "mobi" | "azw" | "azw3" | "prc" if kindle::has_signature(head) => Some(Kind::Kindle),
         "odt" | "ods" | "odp" | "ott" if zip => Some(Kind::Odf),
         "udf" if zip => Some(Kind::Udf),
         "rtf" if head.starts_with(b"{\\rtf") => Some(Kind::Rtf),
@@ -62,6 +68,15 @@ pub fn read(path: &Path, kind: Kind, tr: Tr) -> Result<Doc> {
         Kind::Docx => Doc::Markdown(docx(path)?),
         Kind::Xlsx => Doc::Markdown(xlsx(path)?),
         Kind::Pptx => Doc::Markdown(pptx(path)?),
+        Kind::Epub => Doc::Markdown(epub(path)?),
+        Kind::Kindle => {
+            let (text, shortened) = kindle::read(std::fs::File::open(path)?)?;
+            let mut html = clean_html(text);
+            if shortened {
+                html.push_str("<p>…</p>");
+            }
+            Doc::Html(html)
+        }
         Kind::Odf => Doc::Markdown(odf(path)?),
         Kind::Udf => Doc::Markdown(udf(path)?),
         Kind::Rtf => Doc::Markdown(rtf(&read_limited(path, 16 << 20)?)),
@@ -79,6 +94,13 @@ fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     std::fs::File::open(path)?.take(max).read_to_end(&mut buf)?;
     Ok(buf)
+}
+
+/// Reads an EPUB through the converter's spine-aware parser and keeps its Markdown text.
+fn epub(path: &Path) -> Result<String> {
+    let mut notes = Vec::new();
+    let doc = rf_convert::read_document(path)?;
+    Ok(String::from_utf8(rf_convert::write_document(&doc, rf_convert::DocFormat::Md, &mut notes)?)?)
 }
 
 /// One member of a zip container as text (UTF-8, as OOXML and ODF parts are); None if absent.
@@ -850,8 +872,10 @@ fn html(bytes: &[u8]) -> String {
         .map(|(e, _)| e)
         .or_else(|| named.and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes())))
         .unwrap_or(encoding_rs::UTF_8);
-    let text = enc.decode(bytes).0.into_owned();
-    let mut out = text;
+    clean_html(enc.decode(bytes).0.into_owned())
+}
+
+fn clean_html(mut out: String) -> String {
     for tag in ["script", "style", "noscript", "template", "svg", "head"] {
         out = strip_blocks(&out, tag);
     }
@@ -896,6 +920,12 @@ mod tests {
         assert!(md.contains("Bu **önemli bir** *not*: 2\\*3\n\n"), "{md}");
         assert!(md.contains("- madde\n\n"), "{md}");
         assert!(md.contains("| Ad | Tutar |\n| --- | --- |\n| a\\|b | 5 |\n"), "{md}");
+    }
+
+    #[test]
+    fn epub_is_a_document() {
+        assert_eq!(kind_of("epub", b"PK\x03\x04"), Some(Kind::Epub));
+        assert_eq!(kind_of("epub", b"not a zip"), None);
     }
 
     #[test]

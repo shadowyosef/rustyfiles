@@ -3,10 +3,10 @@
 //! way into the Add / Edit wizard. The jobs and the runs live in
 //! `sync_runtime`; this file only draws and asks.
 
-use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use rf_ui::IconName as L;
+use rf_ui::{Icon, h_flex, v_flex};
+use rf_ui::FluentBuilder as _;
+use gpui::*;
 use rf_sync::{Job, LogEntry, LogKind};
 
 use crate::prompt::{self, Button, Kind as PromptKind};
@@ -194,7 +194,7 @@ fn job_card(view: &ServicesView, i: usize, job: &Job, state: &RunState, p: &Pale
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(Icon::new(L::TriangleAlert).size(px(13.)).flex_shrink_0().text_color(p.danger))
+                .child(Icon::new(L::TriangleAlert).size(px(13.)).text_color(p.danger))
                 .child(div().flex_1().min_w_0().text_xs().text_color(p.danger).truncate().child(text))
                 .child({
                     let id = id.clone();
@@ -270,7 +270,7 @@ fn log_row(i: usize, entry: &LogEntry, p: &Palette) -> AnyElement {
         .id(("sync-log", i))
         .gap_2()
         .items_center()
-        .child(Icon::new(icon).size(px(12.)).flex_shrink_0().text_color(color))
+        .child(Icon::new(icon).size(px(12.)).text_color(color))
         .child(div().flex_shrink_0().text_xs().text_color(p.text_tertiary).child(at.to_string()))
         .child(div().flex_1().min_w_0().text_xs().truncate().child(text))
         .into_any_element()
