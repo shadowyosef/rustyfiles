@@ -157,6 +157,28 @@ pub fn drive_name(d: &Drive) -> String {
     }
 }
 
+/// Whether a drive's row gets the sidebar's eject/unmount button. Windows shows it on removable, optical and USB drives.
+/// Linux also shows it on mounted internal partitions, since udisks2 mounts those when they are opened; never on the root
+/// file system or on network mounts.
+fn can_eject(d: &Drive, mounted: bool) -> bool {
+    ejectable(d, mounted, cfg!(target_os = "linux"))
+}
+
+fn ejectable(d: &Drive, mounted: bool, linux: bool) -> bool {
+    if linux {
+        d.kind != DriveKind::Network && d.root != std::path::Path::new("/") && (mounted || matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external)
+    } else {
+        matches!(d.kind, DriveKind::Removable | DriveKind::Optical) || d.external
+    }
+}
+
+/// The letter of the drive whose root is `path`, when its row has an eject/unmount button, and for its menu.
+pub fn eject_letter(drives: &[Drive], path: &std::path::Path) -> Option<char> {
+    let d = drives.iter().find(|d| d.root == path)?;
+    // (from the list itself, not from the disk: the sidebar asks this on every frame)
+    can_eject(d, !d.no_media).then_some(d.letter)
+}
+
 /// A drive as one line with its letter first, "C:  System" (or by its kind when it has no label: "E:  USB Sürücü"): the drive list of
 /// Alt+F1 and the single column of drives on Home.
 pub fn drive_name_letter_first(d: &Drive) -> String {
@@ -1130,6 +1152,12 @@ impl Places {
         }));
     }
 
+    pub fn forget_recent(&mut self, gone: &[PathBuf], cx: &mut Context<Self>) {
+        if prune_recent_paths(&mut self.recent, gone) {
+            cx.notify();
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let user_pins = cx.try_global::<crate::settings::Settings>().and_then(|s| s.pinned.clone());
         // (the libraries are listed in the sidebar only when the setting is on; reading them costs 30 to 50 ms of CPU at a start, and a
@@ -1768,6 +1796,29 @@ mod pin_visibility_tests {
     }
 }
 
+fn prune_recent_paths(recent: &mut Vec<Recent>, gone: &[PathBuf]) -> bool {
+    if gone.is_empty() || recent.is_empty() {
+        return false;
+    }
+    let norm_gone: Vec<String> = gone.iter().map(|p| rf_core::navtree::norm(p)).collect();
+    let before = recent.len();
+    recent.retain(|r| {
+        let k = rf_core::navtree::norm(&r.target);
+        !norm_gone.iter().any(|g| {
+            if k == *g {
+                return true;
+            }
+            let prefix = if g.ends_with('\\') { g.as_str() } else { "" };
+            if !prefix.is_empty() {
+                k.starts_with(prefix)
+            } else {
+                k.strip_prefix(g.as_str()).is_some_and(|rest| rest.starts_with('\\'))
+            }
+        })
+    });
+    recent.len() != before
+}
+
 #[cfg(test)]
 mod drive_name_tests {
     use rf_win::{Drive, DriveKind};
@@ -1777,9 +1828,53 @@ mod drive_name_tests {
     }
 
     #[test]
+    fn linux_unmounts_mounted_internal_drives_but_not_root_or_unmounted_ones() {
+        let drive = |root: &str, kind: DriveKind, external: bool| Drive {
+            root: root.into(),
+            letter: 'D',
+            label: String::new(),
+            kind,
+            total: 1,
+            free: 1,
+            fs: "ext4".into(),
+            external,
+            no_media: false,
+        };
+        let root = drive("/", DriveKind::Fixed, false);
+        assert!(!super::ejectable(&root, true, true), "the system drive cannot be ejected");
+        let mounted = drive("/run/media/user/DATA", DriveKind::Fixed, false);
+        assert!(super::ejectable(&mounted, true, true));
+        assert!(!super::ejectable(&mounted, false, true), "an unmounted internal partition has nothing to unmount");
+        let usb = drive("/run/media/user/STICK", DriveKind::Removable, false);
+        assert!(super::ejectable(&usb, false, true), "an unmounted USB stick can still be powered off");
+        let net = drive("/mnt/share", DriveKind::Network, false);
+        assert!(!super::ejectable(&net, true, true));
+        let fixed = drive(r"D:\", DriveKind::Fixed, false);
+        assert!(!super::ejectable(&fixed, true, false));
+        let external = drive(r"F:\", DriveKind::Fixed, true);
+        assert!(super::ejectable(&external, true, false));
+    }
+
+    #[test]
     fn a_drive_is_named_letter_first_and_listed_by_letter() {
         let drives = [drive('l', "Видео разное", DriveKind::Fixed), drive('K', " DOC PROJECTS ", DriveKind::Fixed), drive('C', "SYSTEMA", DriveKind::Fixed), drive('A', "", DriveKind::Network)];
         let names: Vec<String> = super::sorted_by_letter(&drives).into_iter().map(super::drive_name_letter_first).collect();
         assert_eq!(names, ["A:  Ağ Sürücüsü", "C:  SYSTEMA", "K:  DOC PROJECTS", "L:  Видео разное"]);
+    }
+
+    #[test]
+    fn deleted_files_and_children_of_deleted_folders_leave_recent_items() {
+        use std::path::PathBuf;
+        let rec = |p: &str| super::Recent { name: p.into(), target: PathBuf::from(p), is_dir: false, used_ms: 0, size: None, created_ms: None };
+        let mut recent = vec![
+            rec(r"C:\Work\a.txt"),
+            rec(r"C:\Work\Folder\inside.pdf"),
+            rec(r"C:\Work\Folder2\keep.pdf"),
+            rec(r"C:\Work\b.txt"),
+        ];
+        assert!(super::prune_recent_paths(&mut recent, &[PathBuf::from(r"c:\work\A.TXT"), PathBuf::from(r"C:\Work\Folder")]));
+        let left: Vec<&str> = recent.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(left, [r"C:\Work\Folder2\keep.pdf", r"C:\Work\b.txt"]);
+        assert!(!super::prune_recent_paths(&mut recent, &[PathBuf::from(r"C:\Work\missing.txt")]));
     }
 }

@@ -4527,7 +4527,10 @@ pub mod openrules {
     /// Starts `program` with the file as its argument, in the file's folder (what "Open with" does for a program the user chose).
     /// The file goes over as one argument of its own, not through a quoted command line: a name may hold a quote.
     pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
-        crate::shell::spawn_detached(Path::new(program), [file.as_os_str()], file.parent())
+        crate::shell::spawn_detached(Path::new(program), [file.as_os_str()], file.parent())?;
+        let file = file.to_path_buf();
+        std::thread::spawn(move || crate::recent::note(&file));
+        Ok(())
     }
 }
 
@@ -4875,6 +4878,11 @@ pub mod recycle {
             }
         }
         rf_core::recycle_bin::empty_through(&LinuxTrash)
+    }
+
+    /// Deletes the picked items for good and checks the listing before and after.
+    pub fn delete_verified(keys: &[String]) -> rf_core::recycle_bin::DeleteReport {
+        rf_core::recycle_bin::delete_through(&ShellBin::new(keys), keys)
     }
 
     fn info_in(trash: Option<&Trash>) -> anyhow::Result<(u64, u64)> {
@@ -5382,7 +5390,8 @@ pub mod shell {
     pub fn set_open_owner(_hwnd: isize) {}
     pub fn suppress_critical_error_dialogs() {}
     pub fn notify_updated(_dir: &Path) {}
-    pub fn note_recent(_path: &Path) {}
+    /// A file opened from here goes to the desktop's recent items (Home's Recent reads them).
+    pub fn note_recent(path: &Path) { crate::recent::note(path) }
     pub fn records_recent(_path: &Path) -> bool { false }
     pub fn set_terminal(_program: &str, _profile: &str, _args: Vec<String>) {}
     pub fn wt_arguments_for(_profile: &str) -> String { String::new() }
@@ -6174,6 +6183,7 @@ pub mod window {
     pub fn set_click_through(_hwnd: isize) {}
     pub fn rect_of(_hwnd: isize) -> Option<[i32; 4]> { None }
     pub fn look_active(_hwnd: isize) {}
+    pub fn look_inactive(_hwnd: isize) {}
     pub fn reveal_workspace(_hwnd: isize) {}
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}

@@ -21,14 +21,20 @@ fn noun(n: usize) -> String {
 /// The text of spans: a link's address after its words when they differ, hard breaks as line ends.
 fn plain_spans(spans: &[Span]) -> String {
     let mut out = String::new();
-    for s in spans {
+    // (a link with a bold word in it is several spans: its address stands once, after the last of them)
+    let mut words = String::new();
+    for (i, s) in spans.iter().enumerate() {
         out.push_str(&s.text);
-        if let Some(url) = &s.link {
-            let bare = url.trim_start_matches("mailto:");
-            if s.text.trim() != bare && !url.starts_with('#') {
-                let _ = write!(out, " ({url})");
-            }
+        let Some(url) = &s.link else { continue };
+        words.push_str(&s.text);
+        if spans.get(i + 1).is_some_and(|next| next.link == s.link) {
+            continue;
         }
+        let bare = url.trim_start_matches("mailto:");
+        if words.trim() != bare && !url.starts_with('#') {
+            let _ = write!(out, " ({url})");
+        }
+        words.clear();
     }
     out
 }
@@ -92,7 +98,7 @@ fn txt_lines(blocks: &[Block], pictures: &mut usize, tight: bool) -> Vec<String>
 fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~') {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '|' | '~' | '&') {
             out.push('\\');
         }
         out.push(c);
@@ -155,6 +161,19 @@ fn md_spans(spans: &[Span]) -> String {
     spans.iter().map(md_span).collect()
 }
 
+/// A table cell's Markdown with each `|` escaped: one inside a code span or an address would end the cell too, and there it has no
+/// backslash yet.
+fn md_cell_bars(cell: &str) -> String {
+    let mut out = String::with_capacity(cell.len());
+    for c in cell.chars() {
+        if c == '|' && !out.ends_with('\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A document as Markdown (GitHub's: tables, task markers are kept as the text they are).
 pub fn markdown(doc: &Document, notes: &mut Vec<String>) -> String {
     let mut pictures = 0;
@@ -189,7 +208,7 @@ fn md_lines(blocks: &[Block], pictures: &mut usize, tight: bool) -> Vec<String> 
             }
             Block::Table { rows, .. } => {
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-                let cell = |r: &Vec<Vec<Span>>, i: usize| r.get(i).map(|c| md_spans(c).replace("\\\n", "<br>").replace('\n', "<br>")).unwrap_or_default();
+                let cell = |r: &Vec<Vec<Span>>, i: usize| r.get(i).map(|c| md_cell_bars(&md_spans(c)).replace("\\\n", "<br>").replace('\n', "<br>")).unwrap_or_default();
                 let mut v = Vec::new();
                 for (ri, r) in rows.iter().enumerate() {
                     v.push(format!("| {} |", (0..cols).map(|i| cell(r, i)).collect::<Vec<_>>().join(" | ")));
@@ -517,6 +536,10 @@ impl DocxOut {
                                 }
                                 Block::List { .. } => self.blocks(std::slice::from_ref(blk), indent, quote, Some((num_id, depth)), out),
                                 other => {
+                                    // (an item that begins with code, a picture or a table shows its bullet on a line of its own)
+                                    if first {
+                                        self.para(&[], &format!("<w:pStyle w:val=\"ListParagraph\"/><w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>", depth.min(8)), false, out);
+                                    }
                                     // (the rest of an item sits under its text)
                                     let under = indent + 360 * (depth + 1) + 360;
                                     self.blocks(std::slice::from_ref(other), under, quote, num, out);
@@ -831,6 +854,16 @@ mod tests {
     }
 
     #[test]
+    fn a_list_item_that_begins_with_code_has_its_bullet_in_word() {
+        let doc = doc_read::markdown("1. one\n2. ```\n   code\n   ```\n3. three\n", None);
+        let bytes = docx(&doc, &mut Vec::new()).unwrap();
+        let mut xml = String::new();
+        zip::ZipArchive::new(Cursor::new(bytes)).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert_eq!(xml.matches("<w:numId ").count(), 3, "{xml}");
+        assert!(xml.find("<w:numId ").unwrap() < xml.find(">code<").unwrap());
+    }
+
+    #[test]
     fn docx_written_by_us_is_read_back_by_us() {
         let d = sample();
         let mut notes = Vec::new();
@@ -859,6 +892,18 @@ mod tests {
     }
 
     #[test]
+    fn code_with_a_bar_stays_in_its_table_cell_in_markdown() {
+        let code = Span { text: "a | b".into(), code: true, ..Span::default() };
+        let row = |s: Span| vec![vec![s], vec![Span::plain("x | y")]];
+        let doc = Document { blocks: vec![Block::Table { rows: vec![row(Span::plain("h")), row(code)], header: true }], ..Document::default() };
+        let md = markdown(&doc, &mut Vec::new());
+        let back = doc_read::markdown(&md, None);
+        let Block::Table { rows, .. } = &back.blocks[0] else { panic!("{md}") };
+        let text: Vec<String> = rows[1].iter().map(|c| spans_text(c)).collect();
+        assert_eq!(text, ["a | b", "x | y"], "{md}");
+    }
+
+    #[test]
     fn markdown_escapes_what_would_be_read_as_markdown() {
         let d = Document { blocks: vec![Block::Para(vec![Span::plain("1. not a list *nor* [this](x) # no")]), Block::Para(vec![Span::plain("- dash first")])], ..Document::default() };
         let md = markdown(&d, &mut Vec::new());
@@ -866,6 +911,14 @@ mod tests {
         assert_eq!(texts(&d), texts(&back), "{md}");
         assert_eq!(back.blocks.len(), 2);
         assert!(back.blocks.iter().all(|b| matches!(b, Block::Para(_))));
+    }
+
+    #[test]
+    fn a_character_reference_in_a_document_stays_as_written_in_markdown() {
+        let doc = Document { blocks: vec![Block::Para(vec![Span::plain("write &copy; for a & b")])], ..Document::default() };
+        let md = markdown(&doc, &mut Vec::new());
+        let Block::Para(p) = &doc_read::markdown(&md, None).blocks[0] else { panic!("{md}") };
+        assert_eq!(spans_text(p), "write &copy; for a & b", "{md}");
     }
 
     #[test]
@@ -878,6 +931,12 @@ mod tests {
         let t = txt(&d, &mut Vec::new());
         assert!(t.starts_with("Başlık İğş\n\nBir kalın, eğik ve kod ile bağlantı (https://example.com/a). İkinci satır.\n"), "{t}");
         assert!(t.contains("- iki\n  1. alt bir\n  2. alt iki\n"), "{t}");
+    }
+
+    #[test]
+    fn a_link_with_a_bold_word_gives_its_address_once_in_text() {
+        let doc = doc_read::markdown("See [the **new** docs](https://a.com), [**https**://b.com](https://b.com) and [x](https://c.com)[y](https://d.com).", None);
+        assert_eq!(txt(&doc, &mut Vec::new()), "See the new docs (https://a.com), https://b.com and x (https://c.com)y (https://d.com).\n");
     }
 
     #[test]

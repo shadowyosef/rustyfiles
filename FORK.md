@@ -24,7 +24,9 @@ crates/rf-sysmon/            the System monitor (CPU, RAM, disks, network, quota
                              headless and portable (no GPUI)
 crates/rf-azkar/             Azkar's engine: adhkar, tasbih, routines, daily
                              counters, reminders and their schedule (no GPUI)
-crates/rf-app/src/services/   the UI (GPUI, in the app's own palette)
+crates/rf-services-app/src/services/ the UI of the Services feature (GPUI, in the app's own palette)
+  lib.rs                     the crate root; compatibility modules forward to the rf-app host
+  host.rs                    the Host trait and its process-wide installation
   runtime.rs                 the Web Share server and preferences (web-share.toml) in a static
   device_sync_runtime.rs     Device Sync server/client runtime, settings, trust store, auto-connect
   device_sync_lan.rs         UDP discovery beacon and LAN client helpers
@@ -67,14 +69,21 @@ Keep this list exact: every rebase reads it.
 
 | File | What is ours |
 |---|---|
-| `Cargo.toml` | `crates/rf-services` in `members`, and the workspace dependency |
-| `crates/rf-app/Cargo.toml` | `share-core`, `rf-sysmon`, `rf-azkar`, `rf-device-sync` and `qrcode` |
-| `crates/rf-app/src/lib.rs` | `mod services;`, and one line at main start: `azkar_island::autostart(cx)` |
+| `Cargo.toml` | `crates/rf-services-app` and its support crates in `members` |
+| `crates/rf-app/Cargo.toml` | `rf-services-app` and `rf-sysmon` (the System dock segment) |
+| `crates/rf-app/src/lib.rs` | `mod services_bridge;`, `pub use rf_services_app::services;`, `mod shelf_send;`, `services_bridge::install()` in `run_ui`, and service autostart calls |
+| `crates/rf-app/src/services_bridge.rs` | the `rf_services_app::host::Host` implementation (palette, dialogs, text menu, places refresh) |
+| `crates/rf-app/src/prompt.rs` | dialog types re-exported from `rf-services-app` and the fork's prompt behavior |
 | `crates/rf-core/src/history.rs` | `Location::Service(String)`: its `parent`, `title` (Web Share / Link), `from_shell_name` (`rustyfiles:service:<id>`), and one test |
 | `crates/rf-app/src/folder_view.rs` | the `services` field, the tab icon, the render branch, two page exclusions (`tc_list`, the scroll handle) |
-| `crates/rf-app/src/prompt.rs` | one dialog at a time: a prompt opened over another takes it away, and a press closes only its own dialog |
-| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, and the sidebar block between `SN-BEGIN services` / `SN-END services` (Web Share, Link, System, Azkar) |
+| `crates/rf-app/src/workspace.rs` | `session_text`, `one_tab_per_window`, the Web Share title-bar toggle, and the sidebar block between `SN-BEGIN services` / `SN-END services` |
+| `crates/rf-app/src/dock/right.rs` | the System dock segment |
+| `crates/rf-app/src/shelf_view.rs`, `shelf_send.rs` | Device Sync send from the Shelf |
+| `crates/rf-ui/src/icons.rs`, assets | the `Film`, `Phone` and `Reply` icons |
+| `crates/rf-settings/src/lib.rs` | DocFetcher's local data directory fallback |
+| `crates/rf-app/src/i18n_en.rs` | the English pairs of the Services texts |
 | `crates/rf-app/locales/ar.json` | the Arabic texts of the Services page, appended as id → text |
+| `patches/services-hooks.patch`, `patches/services-hooks-rustyfiles-main.patch`, `apply-services-port.cmd`, `docs/SERVICES-PORT.md` | the same hooks as patches for the two upstream baselines, the one-step installer, and the porting steps |
 
 `ar.json` is the one locale file edited. The ids are the FNV-1a 32 of the English
 source texts (rf-i18n's `key_id`); they are not in `_source.json`, so
@@ -166,5 +175,5 @@ cargo test -p rf-core           # the Location arms
 
 ## DocFetcher (`crates/rf-docfetcher`)
 - **Crate:** `crates/rf-docfetcher` (Tantivy full-text index + parsers for DWG, PDF, Office, Text).
-- **Service files:** `crates/rf-app/src/services/docfetcher_runtime.rs`, `crates/rf-app/src/services/docfetcher_page.rs`.
-- **Hooks:** `Cargo.toml` (workspace member), `crates/rf-app/Cargo.toml` (dependency), `crates/rf-app/src/services/mod.rs` & `view.rs` (service routing), `crates/rf-app/src/workspace.rs` (`sb-docfetcher` inside `SN-BEGIN services` / `SN-END services`).
+- **Service files:** `crates/rf-services-app/src/services/docfetcher_runtime.rs`, `crates/rf-services-app/src/services/docfetcher_page.rs`.
+- **Hooks:** `Cargo.toml` (workspace member), `crates/rf-app/Cargo.toml` (`rf-services-app` dependency), `crates/rf-services-app/src/services/mod.rs` & `view.rs` (service routing), `crates/rf-app/src/workspace.rs` (`sb-docfetcher` inside `SN-BEGIN services` / `SN-END services`).

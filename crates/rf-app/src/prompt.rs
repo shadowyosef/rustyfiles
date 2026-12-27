@@ -14,66 +14,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::theme::{self, Palette};
 
-/// Button handler: gets the text box value (if any). `Err(message)` keeps the dialog open and
-/// shows the message under the text box (invalid input); an empty one shows nothing (a [`Body`] shows where the problem is).
-pub type OnButton = Rc<dyn Fn(Option<String>, &mut Window, &mut App) -> Result<(), String>>;
-
-pub struct Button {
-    pub label: SharedString,
-    pub kind: Kind,
-    pub run: OnButton,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind {
-    Primary,
-    Normal,
-    Danger,
-}
-
-impl Button {
-    pub fn new(label: impl Into<SharedString>, kind: Kind, run: impl Fn(Option<String>, &mut Window, &mut App) -> Result<(), String> + 'static) -> Self {
-        Self { label: label.into(), kind, run: Rc::new(run) }
-    }
-    /// A button that just closes.
-    pub fn cancel() -> Self {
-        Self::new(crate::t!("İptal"), Kind::Normal, |_, _, _| Ok(()))
-    }
-}
-
-/// A labelled row of mutually exclusive options (segmented control). The caller keeps the
-/// `selected` cell and reads it in its button handler.
-pub struct Choice {
-    pub label: SharedString,
-    pub options: Vec<SharedString>,
-    pub selected: Rc<std::cell::Cell<usize>>,
-}
-
-/// A small icon button at the left end of the button row, for a side action that does not close the dialog (a conversion dialog's
-/// "reset the defaults", the user's 2026-12-10). `run` says whether the button stays after it ran.
-pub struct SideButton {
-    pub icon: IconName,
-    pub tip: SharedString,
-    pub run: Rc<dyn Fn(&mut App) -> bool>,
-}
-
-/// A row with a check box (a torrent's files to download): its text, a quieter note at its right (a size) and whether it is ticked.
-pub struct Check {
-    pub label: SharedString,
-    pub note: SharedString,
-    pub on: Rc<std::cell::Cell<bool>>,
-}
-
-/// A dialog's own controls under its message, in a view of their own. `has_keys` says whether one of its fields has the keyboard
-/// (the keys are then that field's); `enter` puts the keyboard on its first (`true`) or last field when Tab comes round.
-pub struct Body {
-    pub view: AnyView,
-    pub has_keys: Rc<dyn Fn(&Window, &App) -> bool>,
-    pub enter: Rc<dyn Fn(bool, &mut Window, &mut App)>,
-}
-
-/// Makes a [`Body`] in the dialog's window, given what presses the main button (for Enter in its fields).
-pub type MakeBody = Box<dyn FnOnce(Rc<dyn Fn(&mut Window, &mut App)>, &mut Window, &mut App) -> Body>;
+pub use rf_services_app::prompt::{Body, Button, Check, Choice, Kind, MakeBody, Rich, SideButton};
 
 pub struct DialogView {
     title: SharedString,
@@ -112,16 +53,6 @@ pub struct DialogView {
     _glass_watch: Option<Task<()>>,
     surface: Popup,
     _sub: Option<Subscription>,
-}
-
-/// A dialog laid out around a big symbol, as Windows' own "File In Use" is: the symbol on the left; on the right the title, the item
-/// it is about (its icon, its name, the folder it is in), the message and a list (the programs that hold it).
-pub struct Rich {
-    pub symbol: IconName,
-    /// The item: its icon, its name, and where it is.
-    pub item: (IconName, SharedString, Option<SharedString>),
-    /// The list's heading and its rows (an icon, a text, a small text at the end).
-    pub list: Option<(SharedString, Vec<(IconName, SharedString, SharedString)>)>,
 }
 
 /// The dialog on show: the window it belongs to, the dialog, the focus to give back, and its own window when it has one.
@@ -179,6 +110,11 @@ pub fn show_with_checks(
 /// A dialog whose controls under the message are a view of the caller's ([`Body`]); its buttons read what they need from it.
 pub fn show_form(title: impl Into<SharedString>, message: Option<String>, body: MakeBody, buttons: Vec<Button>, window: &mut Window, cx: &mut App) {
     show_inner(title, message, None, false, false, Vec::new(), Vec::new(), buttons, None, None, Some(body), None, window, cx)
+}
+
+/// Whether a dialog is up. Showing another one would put it away, unanswered.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<Host>().is_some_and(|h| h.0.is_some())
 }
 
 /// A plain notice with one button.

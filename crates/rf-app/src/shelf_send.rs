@@ -193,6 +193,7 @@ impl ShelfSendForm {
 impl Render for ShelfSendForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let sp = crate::services_bridge::palette(&p);
         let border = |focused: bool| if focused { p.accent } else { p.border };
         let folder_focused = self.folder.read(cx).focus_handle(cx).is_focused(window);
         let text_focused = self.text.read(cx).focus_handle(cx).is_focused(window);
@@ -205,10 +206,10 @@ impl Render for ShelfSendForm {
                 .gap_2()
                 .items_center()
                 .child(div().text_xs().text_color(p.text_secondary).child(if connected { t!("Connected") } else { t!("Not connected") }))
-                .child(widgets::check_mark(selected, &p))
+                .child(widgets::check_mark(selected, &sp))
                 .into_any_element();
             devices = devices.child(
-                widgets::list_row(("shelf-send-device", i), L::Monitor, name, Some(device.address.clone()), Some(end), &p)
+                widgets::list_row(("shelf-send-device", i), L::Monitor, name, Some(device.address.clone()), Some(end), &sp)
                     .when(selected, |row| row.bg(p.selection))
                     .on_click(cx.listener(move |form, _, _, cx| {
                         form.selected = i;

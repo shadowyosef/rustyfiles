@@ -2,6 +2,7 @@
 name = "rf-app"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
@@ -26,22 +27,14 @@ rf-core.workspace = true
 rf-i18n.workspace = true
 rf-settings.workspace = true
 rf-ui.workspace = true
+rf-services-app = { path = "../rf-services-app" }
 # the Open/Save dialog request types (the DLL itself is a separate build output)
 rf-dialog = { path = "../rf-dialog" }
 rf-archive.workspace = true
 rf-convert.workspace = true
 rf-nearby.workspace = true
-share-core = { path = "../share-core" }
+# the System service's dock segment reads the monitor's snapshot in rf-app/src/dock/right.rs
 rf-sysmon = { path = "../rf-sysmon" }
-rf-azkar = { path = "../rf-azkar" }
-rf-sync = { path = "../rf-sync" }
-rf-device-sync = { path = "../rf-device-sync" }
-rf-docfetcher = { path = "../rf-docfetcher" }
-notify.workspace = true
-qrcode = "0.14"
-percent-encoding = "2"
-base64 = "0.22"
-walkdir = "2"
 rf-player.workspace = true
 rustdecoder.workspace = true
 gpui.workspace = true
@@ -55,7 +48,7 @@ serde.workspace = true
 serde_json.workspace = true
 # font previews and freedesktop SVG icon packs (resvg is already in the tree through rf-win)
 ttf-parser = "0.25"
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 # DirectLook: e-mail (.eml) previews
 mail-parser = "1.0"
 toml.workspace = true

@@ -236,8 +236,8 @@ pub fn plan_volume(action: VolumeAction, level: Level, pending: Option<f32>) -> 
             let base = pending.unwrap_or(level.volume);
             let delta = if action == VolumeAction::Up { step_of(level.steps) } else { -step_of(level.steps) };
             let v = (base + delta).clamp(0.0, 1.0);
-            // a press of a volume key on a muted device is heard (Windows' own keys unmute)
-            VolumePlan { volume: Some(v), muted: level.muted.then_some(false) }
+            // a press of a volume key on a muted device is heard (Windows' own keys unmute), except the one that goes to 0
+            VolumePlan { volume: Some(v), muted: (level.muted && v > 0.0).then_some(false) }
         }
     }
 }
@@ -297,6 +297,25 @@ pub fn act(code: u16, shell: Shell, ex: &mut Executor, now: Instant, out: &mut d
     let d = decide(AppCommand::from_code(code), shell);
     ex.run(d, now, out);
     d
+}
+
+/// A volume key the keyboard layer took beside Explorer (`dock_hide_volume_popup`): the same step the shell's own keys make, one after
+/// another on a thread of its own. Returns at once.
+pub fn volume_key(action: VolumeAction) {
+    static KEYS: std::sync::OnceLock<Option<std::sync::mpsc::Sender<VolumeAction>>> = std::sync::OnceLock::new();
+    let tx = KEYS.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new().name("rf-volume-keys".into()).spawn(move || {
+            let mut ex = Executor::new();
+            while let Ok(a) = rx.recv() {
+                ex.run(Do::Volume(a), Instant::now(), &mut SystemOutputs);
+            }
+        });
+        worker.map_err(|e| log::warn!("volume keys: the worker did not start: {e}")).ok().map(|_| tx)
+    });
+    if let Some(tx) = tx {
+        let _ = tx.send(action);
+    }
 }
 
 /// Which of the listed media sessions a key goes to when Windows names none as the current one: the first that plays, else the first.
@@ -536,6 +555,7 @@ mod tests {
         assert_eq!(plan_volume(VolumeAction::Down, bottom, None).volume, Some(0.0));
         let muted = Level { muted: true, ..l };
         assert_eq!(plan_volume(VolumeAction::Up, muted, None).muted, Some(false));
+        assert_eq!(plan_volume(VolumeAction::Down, Level { volume: 0.0, ..muted }, None).muted, None, "0 stays silent");
         assert_eq!(plan_volume(VolumeAction::ToggleMute, muted, None), VolumePlan { volume: None, muted: Some(false) });
         assert_eq!(plan_volume(VolumeAction::ToggleMute, l, None), VolumePlan { volume: None, muted: Some(true) });
     }

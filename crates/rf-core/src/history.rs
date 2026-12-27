@@ -25,7 +25,7 @@ pub enum Location {
     DiskUsage(PathBuf),
     /// HyperDownload's page: what is downloading and what was downloaded.
     Downloads,
-    /// A page of the Services section of the sidebar (`rf-app/src/services/`):
+    /// A page of the Services section of the sidebar (`rf-services-app/src/services/`):
     /// `"web-share"` is the Web Share server.
     Service(String),
     /// The "What's new" page a window shows once after an update (not saved in a session: it is only ever shown once).
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_services_page_round_trips() {
-        // (the fork's Services page: rf-app/src/services/)
+        // (the fork's Services page: rf-services-app/src/services/)
         let page = Location::from_shell_name("rustyfiles:service:web-share").unwrap();
         assert_eq!(page, Location::Service("web-share".into()));
         assert_eq!(page.title(), "Web Share");
